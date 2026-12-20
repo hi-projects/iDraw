@@ -195,11 +195,7 @@
 .shape-panel-mask {
   position: absolute;
   inset: 0;
-  background: color-mix(in oklch, var(--bg-app) 35%, transparent);
-}
-
-/* 拖动形状到画布时撤掉遮罩的变暗,画布上的实时预览才看得清 */
-.shape-panel-layer.is-dragging .shape-panel-mask {
+  /* 只负责点空白处关闭面板:不叠加底色,打开插入面板时画布背景保持不变 */
   background: transparent;
 }
 
@@ -430,19 +426,8 @@
   pointer-events: none;
 }
 
-/* 选中连线两端的可拖动端点:拖到形状上重挂,拖到空白处变自由端点 */
-.canvas-edge-end {
-  fill: #ffffff;
-  stroke: var(--accent);
-  stroke-width: 1.5;
-  cursor: crosshair;
-}
-
-.canvas-edge-end:hover {
-  fill: color-mix(in srgb, var(--accent) 22%, #ffffff);
-}
-
-/* 连线折点:菱形手柄,拖动可改路由 */
+/* 连线两端的端点手柄与折点手柄统一成同一种菱形样式:都可以直接拖动 */
+.canvas-edge-end,
 .canvas-edge-waypoint {
   fill: var(--bg-toolbar);
   stroke: var(--accent);
@@ -450,6 +435,7 @@
   cursor: move;
 }
 
+.canvas-edge-end:hover,
 .canvas-edge-waypoint:hover {
   fill: var(--accent-soft);
 }
@@ -464,6 +450,19 @@
 /* 拖画形状时的预览:按选中的形状渲染,统一成 1px 虚线轮廓 */
 .canvas-create-preview-shape {
   pointer-events: none;
+}
+
+/* 从插入面板拖出形状时的预览浮层:盖在插入面板之上,避免被面板遮挡 */
+.shape-drag-ghost {
+  position: fixed;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.shape-drag-ghost svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 
 .canvas-create-preview-shape > * {

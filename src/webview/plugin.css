@@ -69,3 +69,8 @@
 .imark-app .idraw-toast {
   border-radius: 10px;
 }
+
+/* 从插入浮层直接拖形状到画布时,隐藏透明遮罩让落点预览可见 */
+.canvas-insert-wrap.is-dragging .canvas-insert-mask {
+  display: none;
+}

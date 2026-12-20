@@ -1,17 +1,23 @@
 {
   "name": "canvas",
   "publisher": "idraw",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "displayName": "iDraw",
   "description": "在 iMark 里绘制与编辑流程图、示意图，保存为标准 SVG",
   "author": "iDraw",
-  "engines": { "imark": "^1.0.0" },
+  "engines": {
+    "imark": "^1.0.0"
+  },
   "main": "./main.js",
   "icon": "./icon.svg",
   "activationEvents": [
+    "onStartupFinished",
     "onCommand:idraw.canvas.open",
     "onCommand:idraw.canvas.new",
     "onCommand:idraw.canvas.insert",
+    "onCommand:idraw.canvas.rename",
+    "onCommand:idraw.canvas.delete",
+    "onCommand:idraw.canvas.fromMermaid",
     "onCommand:idraw.canvas.save",
     "onCommand:idraw.canvas.saveAs",
     "onCommand:idraw.canvas.exportPng",
@@ -40,7 +46,25 @@
         "command": "idraw.canvas.insert",
         "title": "插入画布",
         "category": "iDraw",
-        "detail": "在光标所在行新建画布，并把画布内容作为图片插入这里"
+        "detail": "在当前行插入画布：从画布预览窗口选择已有画布或新建画布"
+      },
+      {
+        "command": "idraw.canvas.rename",
+        "title": "修改画布名称",
+        "category": "iDraw",
+        "detail": "修改当前画布的文件名（保持所在目录不变），并同步笔记里的引用"
+      },
+      {
+        "command": "idraw.canvas.delete",
+        "title": "删除画布",
+        "category": "iDraw",
+        "detail": "删除一张 SVG 画布并移除笔记中的引用"
+      },
+      {
+        "command": "idraw.canvas.fromMermaid",
+        "title": "Mermaid 转为画布",
+        "category": "iDraw",
+        "detail": "把文档里的 Mermaid 图表转换成可在画布中编辑的 SVG"
       },
       {
         "command": "idraw.canvas.save",
@@ -74,6 +98,75 @@
         "label": "画布",
         "command": "idraw.canvas.insert"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "iDraw",
+      "properties": {
+        "idraw.canvas.openMode": {
+          "type": "string",
+          "default": "embedded",
+          "title": "打开方式",
+          "description": "点击「转为画布」或「在画布中打开」时，直接按这里选择的方式进入画布编辑，不再每次弹窗询问。",
+          "enum": [
+            "embedded",
+            "app"
+          ],
+          "enumDescriptions": [
+            "内嵌打开",
+            "在 iDraw 打开"
+          ],
+          "imark": {
+            "kind": "select",
+            "section": "打开画布"
+          }
+        },
+        "idraw.canvas.autoSave": {
+          "type": "boolean",
+          "default": true,
+          "title": "启用自动保存",
+          "description": "停止编辑后自动把画布写回当前文件；未命名画布仍需手动保存选择位置。",
+          "imark": {
+            "kind": "boolean",
+            "section": "自动保存"
+          }
+        },
+        "idraw.canvas.autoSaveDelay": {
+          "type": "number",
+          "default": 1,
+          "minimum": 1,
+          "maximum": 60,
+          "step": 1,
+          "title": "自动保存间隔（秒）",
+          "description": "停止编辑后等待多少秒自动写盘（1–60 秒）。",
+          "imark": {
+            "kind": "number",
+            "section": "自动保存"
+          }
+        },
+        "idraw.canvas.loupeEnabled": {
+          "type": "boolean",
+          "default": true,
+          "title": "启用悬浮放大",
+          "description": "鼠标悬停在画布上时显示局部放大镜。",
+          "imark": {
+            "kind": "boolean",
+            "section": "悬浮放大"
+          }
+        },
+        "idraw.canvas.loupeZoom": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1.5,
+          "maximum": 6,
+          "title": "悬浮放大倍数",
+          "description": "鼠标悬停在画布上时局部放大镜的放大倍数（1.5–6 倍，步进 0.5 倍）。",
+          "imark": {
+            "kind": "number",
+            "section": "悬浮放大"
+          },
+          "step": 0.5
+        }
+      }
+    }
   }
 }

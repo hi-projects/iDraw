@@ -200,7 +200,7 @@ function edgeMarkup(edge: CanvasEdge, doc: CanvasDoc): string {
       .map((line, i) => `<tspan x="${num(at.x)}" y="${num(startY + i * lh)}">${escText(line)}</tspan>`)
       .join('')
     label = `
-      <text data-idraw-edge-label="${esc(edge.id)}" data-idraw-label="${escAttrText(edge.label)}" x="${num(at.x)}" y="${num(startY)}" text-anchor="middle" font-family="${esc(fontFamily())}" font-size="${num(edge.style.fontSize)}" font-weight="${edge.style.bold ? 600 : 400}" font-style="${edge.style.italic ? 'italic' : 'normal'}" fill="${esc(edge.style.color)}" stroke="#ffffff" stroke-width="4" paint-order="stroke" stroke-linejoin="round">${tspans}</text>`
+      <text data-idraw-edge-label="${esc(edge.id)}" data-idraw-label="${escAttrText(edge.label)}" x="${num(at.x)}" y="${num(startY)}" text-anchor="middle" font-family="${esc(fontFamily())}" font-size="${num(edge.style.fontSize)}" font-weight="${edge.style.bold ? 600 : 400}" font-style="${edge.style.italic ? 'italic' : 'normal'}" fill="${esc(edge.style.color)}" stroke-width="4" paint-order="stroke" stroke-linejoin="round">${tspans}</text>`
   }
   return `    <path ${attrs.join(' ')}/>${label}`
 }

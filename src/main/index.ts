@@ -26,6 +26,7 @@ import {
   touchWorkspace
 } from './workspaceRecents'
 import iconPath from '../../build/icon.png?asset'
+import { startCoreHost, stopCoreHost } from './coreHost'
 
 app.setName('iDraw')
 
@@ -565,12 +566,18 @@ if (!gotLock) {
 
   void app.whenReady().then(() => {
     registerIpc()
+    // 先启动/发现共享核心服务:如果 iDraw 是第一个使用者,由它拉起唯一的 idraw-core
+    startCoreHost(() => mainWindow)
     buildMenu()
     createWindow()
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()
     })
+  })
+
+  app.on('before-quit', () => {
+    stopCoreHost()
   })
 
   app.on('window-all-closed', () => {

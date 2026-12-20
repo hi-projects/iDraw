@@ -263,7 +263,9 @@ export function cloneEdge(edge: CanvasEdge): CanvasEdge {
     ...edge,
     from: { ...edge.from },
     to: { ...edge.to },
-    style: { ...edge.style }
+    style: { ...edge.style },
+    // 折点必须深拷贝:撤销快照/拖拽预览会改 waypoints,浅拷贝会让 before 跟着一起变
+    ...(edge.waypoints ? { waypoints: edge.waypoints.map(p => ({ x: p.x, y: p.y })) } : {})
   }
 }
 

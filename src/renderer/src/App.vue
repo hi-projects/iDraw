@@ -27,7 +27,7 @@ import { serializeCanvas } from '../../engine/serialize'
 import { api, type MenuCommand } from '../../host/windowApi'
 import { dismissToast, notifyError, pushNotice, toasts } from '../../editor/notice'
 import { dirNameOf, fileNameOf, joinPath, relativePathOf } from '@shared/path'
-import type { WorkspaceCanvasEntry, WorkspaceInfo } from '@shared/api'
+import type { CoreDocument, WorkspaceCanvasEntry, WorkspaceInfo } from '@shared/api'
 import { desktopHost, workspaceApi } from './host'
 import { showDialog } from './dialog'
 import { nextCanvasName, type CanvasMutationResult, type SaveStatus } from './workspaceTypes'
@@ -144,6 +144,174 @@ let saveChain: Promise<boolean> = Promise.resolve(true)
 let autoSaveErrorNotified = false
 let unsubscribeMenu: (() => void) | null = null
 let unsubscribeOpen: (() => void) | null = null
+let unsubscribeCore: (() => void) | null = null
+
+// ---------- 共享核心服务(idraw-core) ----------
+
+/** 当前画布在共享核心里的文档 id 与已确认的修订号 */
+let currentCoreDocId: string | null = null
+let currentCoreRevision = 0
+let coreSyncTimer: ReturnType<typeof setTimeout> | null = null
+let pendingCoreText: string | null = null
+/** 同一连接上的核心写请求按顺序排队,避免旧的 update 覆盖 markSaved */
+let coreChain: Promise<void> = Promise.resolve()
+
+function cancelCoreSync(): void {
+  if (coreSyncTimer) {
+    clearTimeout(coreSyncTimer)
+    coreSyncTimer = null
+  }
+  pendingCoreText = null
+}
+
+function detachCoreDocument(): void {
+  cancelCoreSync()
+  const old = currentCoreDocId
+  currentCoreDocId = null
+  currentCoreRevision = 0
+  if (old && api.core) {
+    const core = api.core
+    void core.close(old).catch(() => undefined)
+  }
+}
+
+function queueCoreUpdate(docId: string, text: string): void {
+  const core = api.core
+  if (!core) return
+  coreChain = coreChain.then(async () => {
+    if (currentCoreDocId !== docId) return
+    try {
+      const result = await core.update(docId, text, currentCoreRevision)
+      if (currentCoreDocId !== docId) return
+      if (result.conflict && result.snapshot) {
+        currentCoreRevision = result.snapshot.revision
+        if (pendingCoreText === null) {
+          runtime.value?.applyRemote(result.snapshot.text, result.snapshot.dirty)
+        } else {
+          flushCoreUpdate()
+        }
+      } else if (typeof result.revision === 'number') {
+        currentCoreRevision = result.revision
+      }
+    } catch (err) {
+      console.warn('[iDraw] 同步共享核心失败:', err)
+    }
+  })
+}
+
+function flushCoreUpdate(): void {
+  if (coreSyncTimer) {
+    clearTimeout(coreSyncTimer)
+    coreSyncTimer = null
+  }
+  const docId = currentCoreDocId
+  const text = pendingCoreText
+  pendingCoreText = null
+  if (!docId || text === null || !api.core) return
+  queueCoreUpdate(docId, text)
+}
+
+function scheduleCoreUpdate(text: string): void {
+  if (!currentCoreDocId || !api.core) return
+  pendingCoreText = text
+  if (coreSyncTimer) return
+  coreSyncTimer = setTimeout(() => {
+    coreSyncTimer = null
+    flushCoreUpdate()
+  }, 60)
+}
+
+async function markCoreSaved(text: string, path: string, name?: string): Promise<void> {
+  const docId = currentCoreDocId
+  const core = api.core
+  if (!docId || !core) return
+  cancelCoreSync()
+  const run = coreChain.then(async () => {
+    if (currentCoreDocId !== docId) return
+    try {
+      const doc = await core.markSaved({
+        docId,
+        text,
+        path,
+        ...(name ? { name } : {})
+      })
+      if (currentCoreDocId === docId) currentCoreRevision = doc.revision
+    } catch (err) {
+      console.warn('[iDraw] 同步共享核心保存状态失败:', err)
+    }
+  })
+  coreChain = run.catch(() => undefined)
+  await run
+}
+
+function handleCoreChanged(doc: CoreDocument): void {
+  if (!doc || !currentCoreDocId || doc.docId !== currentCoreDocId) return
+  currentCoreRevision = doc.revision
+  // 本地还有尚未发出的更新:以本地最新内容为准,用新修订号重发
+  if (pendingCoreText !== null) {
+    flushCoreUpdate()
+    return
+  }
+  runtime.value?.applyRemote(doc.text, doc.dirty)
+  if (doc.path && doc.path !== currentPath.value) {
+    currentPath.value = doc.path
+    currentName.value = doc.name || fileNameOf(doc.path)
+    runtime.value?.setPath(doc.path, currentName.value)
+    updateTitle()
+  }
+}
+
+function attachCoreDocument(
+  text: string,
+  path: string | null,
+  name: string,
+  loadId: string | undefined,
+  rt: CanvasRuntime
+): void {
+  const core = api.core
+  if (!core || currentCoreDocId) return
+  void core
+    .create({
+      text,
+      name,
+      ...(path ? { path } : {}),
+      ...(loadId ? { loadId } : {})
+    })
+    .then(doc => {
+      if (runtime.value !== rt || currentCoreDocId) return
+      currentCoreDocId = doc.docId
+      currentCoreRevision = doc.revision
+      if (doc.path && doc.path !== currentPath.value) {
+        currentPath.value = doc.path
+        currentName.value = doc.name || fileNameOf(doc.path)
+        rt.setPath(doc.path, currentName.value)
+        updateTitle()
+      }
+      const latest = rt.text()
+      if (latest !== doc.text) {
+        pendingCoreText = latest
+        flushCoreUpdate()
+      }
+    })
+    .catch(err => {
+      console.warn('[iDraw] 注册共享核心文档失败:', err)
+    })
+}
+
+/** 打开已有画布:优先从共享核心拿权威内容(包含其他应用尚未落盘的编辑) */
+async function loadDocumentText(
+  path: string
+): Promise<{ text: string; coreDoc: CoreDocument | null }> {
+  if (api.core) {
+    try {
+      const doc = await api.core.open(path)
+      return { text: doc.text, coreDoc: doc }
+    } catch (err) {
+      console.warn('[iDraw] 共享核心打开失败,退回直接读取文件:', err)
+    }
+  }
+  return { text: await api.readFile(path), coreDoc: null }
+}
 
 function errorMessage(err: unknown): string {
   return (err instanceof Error ? err.message : String(err)).replace(/^Error:\s*/, '')
@@ -196,6 +364,7 @@ async function performWorkspaceSave(): Promise<boolean> {
     rt.flush()
     const text = rt.text()
     await api.writeFile(target, text)
+    await markCoreSaved(text, target, currentName.value)
     autoSaveErrorNotified = false
     if (runtime.value === rt) {
       rt.markSaved(text)
@@ -239,6 +408,7 @@ function flushWorkspaceSync(): boolean {
     rt.flush()
     const text = rt.text()
     api.writeFileSync(target, text)
+    void markCoreSaved(text, target, currentName.value)
     autoSaveErrorNotified = false
     rt.markSaved(text)
     dirty.value = rt.isDirty()
@@ -255,6 +425,7 @@ function flushWorkspaceSync(): boolean {
 /** 只清掉当前文档状态,不改视图(调用方决定停在仓库还是回到选择页) */
 function clearDocument(): void {
   cancelAutoSave()
+  detachCoreDocument()
   autoSaveErrorNotified = false
   runtime.value?.dispose()
   runtime.value = null
@@ -270,11 +441,13 @@ function mountDocument(
   text: string,
   path: string | null,
   name: string,
-  options: { autoSave: boolean; relPath: string | null; welcome: boolean }
+  options: { autoSave: boolean; relPath: string | null; welcome: boolean },
+  coreDoc: CoreDocument | null = null
 ): void {
   cancelAutoSave()
-  // 先释放旧运行时:dispose 会把正在编辑的文字收进旧文档,
-  // 这时 autoSaveOn 还是旧文档的值,不会误触发新文档的保存
+  // 先从共享核心卸下旧文档,再释放旧运行时:dispose 会把正在编辑的文字收进旧文档,
+  // 这时不能把旧改动误算到新文档上
+  detachCoreDocument()
   runtime.value?.dispose()
   runtime.value = null
   cancelAutoSave()
@@ -282,9 +455,11 @@ function mountDocument(
   autoSaveOn.value = options.autoSave
   activeRelPath.value = options.relPath
   showWelcome.value = options.welcome
+  currentCoreDocId = coreDoc?.docId ?? null
+  currentCoreRevision = coreDoc?.revision ?? 0
   const next = createCanvasRuntime({
-    path,
-    fileName: name,
+    path: coreDoc?.path ?? path,
+    fileName: coreDoc?.name || name,
     text,
     host: desktopHost,
     onDirtyChange: value => {
@@ -296,15 +471,17 @@ function mountDocument(
         saveStatus.value = 'idle'
       }
       updateTitle()
-    }
+    },
+    onChange: value => scheduleCoreUpdate(value)
   })
   runtime.value = next
-  currentPath.value = path
-  currentName.value = name
+  currentPath.value = coreDoc?.path ?? path
+  currentName.value = coreDoc?.name || name
   dirty.value = false
   saveStatus.value = 'idle'
   view.value = options.autoSave ? 'workspace' : 'standalone'
   docKey.value += 1
+  if (!coreDoc) attachCoreDocument(text, path, name, undefined, next)
   updateTitle()
 }
 
@@ -385,6 +562,7 @@ async function save(saveAs: boolean): Promise<boolean> {
       if (!target) return false
     }
     await api.writeFile(target, text)
+    await markCoreSaved(text, target, fileNameOf(target))
     rt.markSaved(text)
     currentPath.value = target
     currentName.value = fileNameOf(target)
@@ -459,12 +637,18 @@ async function openWorkspaceCanvas(
   if (!(await canLeave())) return
   try {
     const path = joinPath(info.dir, entry.relPath)
-    const text = await api.readFile(path)
-    mountDocument(text, path, entry.name, {
-      autoSave: true,
-      relPath: entry.relPath,
-      welcome
-    })
+    const loaded = await loadDocumentText(path)
+    mountDocument(
+      loaded.text,
+      path,
+      entry.name,
+      {
+        autoSave: true,
+        relPath: entry.relPath,
+        welcome
+      },
+      loaded.coreDoc
+    )
   } catch (err) {
     notifyError('打开画布', err)
   }
@@ -474,7 +658,7 @@ async function openStandalonePath(path: string): Promise<void> {
   if (busy) return
   if (!(await canLeave())) return
   try {
-    const text = await api.readFile(path)
+    const loaded = await loadDocumentText(path)
     // 先记入最近打开,用户马上返回选择页时也能看到这张画的缩略图
     try {
       await workspaceApi.touchFile(path)
@@ -482,11 +666,17 @@ async function openStandalonePath(path: string): Promise<void> {
       console.error('[iDraw] 更新最近打开失败:', err)
     }
     workspace.value = null
-    mountDocument(text, path, fileNameOf(path), {
-      autoSave: false,
-      relPath: null,
-      welcome: false
-    })
+    mountDocument(
+      loaded.text,
+      path,
+      fileNameOf(path),
+      {
+        autoSave: false,
+        relPath: null,
+        welcome: false
+      },
+      loaded.coreDoc
+    )
   } catch (err) {
     notifyError('打开文件', err)
   }
@@ -598,6 +788,16 @@ async function renameCanvasInWorkspace(
       currentPath.value = path
       currentName.value = next.name
       rt.setPath(path, next.name)
+      const docId = currentCoreDocId
+      if (docId && api.core) {
+        const core = api.core
+        try {
+          const doc = await core.rename(docId, path, next.name)
+          if (currentCoreDocId === docId) currentCoreRevision = doc.revision
+        } catch (err) {
+          console.warn('[iDraw] 同步共享核心重命名失败:', err)
+        }
+      }
       updateTitle()
     }
     return { ok: true, entry: next }
@@ -758,8 +958,7 @@ async function handleWindowClose(): Promise<void> {
   try {
     const choice = await showDialog({
       title: '当前画布有未保存的修改',
-      message: `“${currentName.value}”尚未保存。`,
-      detail: '关闭后这些修改会丢失。',
+      message: `“${currentName.value}”尚未保存，关闭后这些修改会丢失。`,
       icon: 'warning',
       buttons: [
         { label: '取消', value: 'cancel' },
@@ -843,6 +1042,7 @@ onMounted(() => {
   unsubscribeMenu = api.onMenuCommand(handleMenuCommand)
   unsubscribeOpen = api.onOpenFile(path => void openPathSmart(path))
   unsubscribeClose = api.onCloseRequested?.(() => void handleWindowClose()) ?? null
+  unsubscribeCore = api.core?.onChanged(handleCoreChanged) ?? null
   window.addEventListener('beforeunload', beforeUnload)
   window.addEventListener('blur', onWindowBlur)
   window.addEventListener('focus', onWindowFocus)
@@ -857,6 +1057,7 @@ onBeforeUnmount(() => {
   unsubscribeMenu?.()
   unsubscribeOpen?.()
   unsubscribeClose?.()
+  unsubscribeCore?.()
   window.removeEventListener('beforeunload', beforeUnload)
   window.removeEventListener('blur', onWindowBlur)
   window.removeEventListener('focus', onWindowFocus)

@@ -28,5 +28,13 @@ export const IPC = {
   WorkspacePruneRecents: 'workspace:prune-recents',
   WorkspaceTouch: 'workspace:touch',
   WorkspaceTouchFile: 'workspace:touch-file',
-  WorkspaceForget: 'workspace:forget'
+  WorkspaceForget: 'workspace:forget',
+  CoreOpen: 'core:open',
+  CoreCreate: 'core:create',
+  CoreUpdate: 'core:update',
+  CoreMarkSaved: 'core:mark-saved',
+  CoreRename: 'core:rename',
+  CoreClose: 'core:close',
+  CoreStatus: 'core:status',
+  CoreChanged: 'core:changed'
 } as const

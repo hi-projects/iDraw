@@ -515,15 +515,18 @@ export class CanvasRenderer {
       const edge = doc.edges.find(e => e.id === id)
       if (edge) {
         const g = edgeGeometry(edge, doc)
-        const at = edgeLabelPoint(edge, doc)
-        const p = this.toScreen(at.x, at.y)
-        const box = el('rect')
-        box.classList.add('canvas-edge-box')
-        setAttrs(box, { x: p.x - 18, y: p.y - 12, width: 36, height: 24, rx: 4 })
-        this.overlay.append(box)
+        // 标签位置框只在有文字时显示:空连线不需要一个占位的框
+        if (edge.label.trim() !== '') {
+          const at = edgeLabelPoint(edge, doc)
+          const p = this.toScreen(at.x, at.y)
+          const box = el('rect')
+          box.classList.add('canvas-edge-box')
+          setAttrs(box, { x: p.x - 18, y: p.y - 12, width: 36, height: 24, rx: 4 })
+          this.overlay.append(box)
+        }
 
         // 两端各画一个可拖动的手柄:端点停在拖动的位置;落在形状上按落点挂接,
-        // 落在空白处变成自由端点
+        // 落在空白处变成自由端点。样式与折点一致(菱形 + 移动光标)
         if (!state.readOnly) {
           const ends: Array<['from' | 'to', number, number]> = [
             ['from', g.from.x, g.from.y],
@@ -531,20 +534,27 @@ export class CanvasRenderer {
           ]
           for (const [end, x, y] of ends) {
             const hp = this.toScreen(x, y)
-            const handle = el('circle')
+            const handle = el('rect')
             handle.classList.add('canvas-edge-end')
             handle.setAttribute('data-edge-end', end)
-            setAttrs(handle, { cx: hp.x, cy: hp.y, r: 5 })
+            setAttrs(handle, {
+              x: hp.x - 4,
+              y: hp.y - 4,
+              width: 8,
+              height: 8,
+              rx: 2,
+              transform: `rotate(45 ${hp.x} ${hp.y})`
+            })
             this.overlay.append(handle)
           }
 
-          // 折点手柄:手动折点优先;自动布线时把现有拐角显示成可拖动手柄,
-          // 拖动一次后整条路线就固定为手动折线。曲线只展示前两个控制点。
+          // 折线(正交/直线)直接拖动每一节线段来编辑,不显示折点手柄;
+          // 曲线仍展示前两个贝塞尔控制点作为拖动手柄。
           const source =
             edge.waypoints && edge.waypoints.length > 0
               ? edge.waypoints
               : g.points.slice(1, -1)
-          const waypointPoints = edge.routing === 'curve' ? source.slice(0, 2) : source
+          const waypointPoints = edge.routing === 'curve' ? source.slice(0, 2) : []
           for (let i = 0; i < waypointPoints.length; i++) {
             const wp = waypointPoints[i]!
             const hp = this.toScreen(wp.x, wp.y)

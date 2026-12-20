@@ -144,6 +144,8 @@ const icon = shared.iconFileOf(manifest)
 const contents = {}
 if (entry) contents[entry] = await bundleMain()
 for (const rel of collectStatic(PLUGIN)) contents[rel] = readFileSync(join(PLUGIN, rel))
+// 共享核心服务脚本:插件宿主把它安装到公共目录,与独立应用使用的是同一份核心
+contents['core.js'] = readFileSync(join(ROOT, 'src', 'core', 'service.js'))
 
 const files = {}
 const data = {}

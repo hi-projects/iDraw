@@ -42,7 +42,7 @@ import {
 import { renderPng } from './png'
 import { templateDoc, type TemplateKind } from './templates'
 import { layoutNodeText, textPadding } from './shapes'
-import { baselineOffset, lineHeightOf } from './textMetrics'
+import { baselineOffset, editorBaselineShift, fontOf, lineHeightOf } from './textMetrics'
 import type { CanvasRuntimeHost } from './host'
 import { stripExtension } from '@shared/path'
 
@@ -107,6 +107,8 @@ export interface CanvasRuntimeOptions {
   host: CanvasRuntimeHost
   /** 脏标记变化时通知应用(同步窗口标题与关闭确认) */
   onDirtyChange?: (dirty: boolean) => void
+  /** 本地场景发生变化(撤销/重做/提交)时交出最新 SVG,供共享核心同步给其他使用者 */
+  onChange?: (text: string) => void
 }
 
 interface RenderSnapshot {
@@ -398,6 +400,33 @@ export class CanvasRuntime {
     this.textCache = null
     this.syncUi()
     this.renderAll()
+  }
+
+  /**
+   * 应用共享核心推来的其他使用者修改。
+   * 与用户本地编辑不同:不触发 onChange(避免回显),不保留旧的本地撤销分支。
+   */
+  applyRemote(text: string, dirty = false): void {
+    if (this.readOnly) {
+      if (text !== this.originalText) {
+        this.originalText = text
+        this.syncUi()
+        this.renderAll()
+      }
+      return
+    }
+    if (this.textCache === null) this.textCache = serializeCanvas(this.doc)
+    if (this.textCache === text && this.isDirty() === dirty) return
+    const parsed = parseCanvasSvg(text)
+    if (parsed.kind !== 'canvas') return
+    this.clearEditing(false)
+    this.doc = parsed.doc
+    this.pruneSelection()
+    this.history.reset(!dirty)
+    this.textCache = null
+    this.syncUi()
+    this.renderAll()
+    this.opts.onDirtyChange?.(this.isDirty())
   }
 
   flush(): void {
@@ -914,11 +943,25 @@ export class CanvasRuntime {
       // 文字块在节点内可能垂直居中/贴底;把这段偏移做进 textarea 的上内边距,
       // 输入中的文字才会和最终 SVG 里的位置一致
       const blockTop = layout.y - baselineOffset(node.style.fontSize)
+      // 浏览器 textarea 使用字体真实上下行高排版,与 SVG 固定 0.8em/0.2em 的
+      // 基线估算有偏差;扣掉这段偏差,进入编辑时文字才不会往下跳
+      const baselineShift = editorBaselineShift(
+        node.style.fontSize,
+        fontOf(node.style.fontSize, node.style.bold, node.style.italic)
+      )
+      let editorTop = p.y + pad.y * scale
+      let editorHeight = Math.max(28, (node.h - pad.y * 2) * scale)
+      let paddingTop = (blockTop - pad.y) * scale - baselineShift * scale
+      if (paddingTop < 0) {
+        editorTop += paddingTop
+        editorHeight -= paddingTop
+        paddingTop = 0
+      }
       ta.style.left = `${p.x + pad.x * scale}px`
-      ta.style.top = `${p.y + pad.y * scale}px`
+      ta.style.top = `${editorTop}px`
       ta.style.width = `${Math.max(48, (node.w - pad.x * 2) * scale)}px`
-      ta.style.height = `${Math.max(28, (node.h - pad.y * 2) * scale)}px`
-      ta.style.paddingTop = `${Math.max(0, (blockTop - pad.y) * scale)}px`
+      ta.style.height = `${editorHeight}px`
+      ta.style.paddingTop = `${paddingTop}px`
       ta.style.fontFamily = layout.fontFamily
       ta.style.fontSize = `${node.style.fontSize * scale}px`
       ta.style.lineHeight = `${lineHeightOf(node.style.fontSize) * scale}px`
@@ -1127,6 +1170,10 @@ export class CanvasRuntime {
   private afterChange(): void {
     this.syncUi()
     this.opts.onDirtyChange?.(this.isDirty())
+    if (!this.editing && !this.readOnly) {
+      const text = this.textCache ?? (this.textCache = serializeCanvas(this.doc))
+      this.opts.onChange?.(text)
+    }
   }
 
   // ---------- 样式 / 排列 ----------

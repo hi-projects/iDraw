@@ -17,8 +17,22 @@ import ShapePreview from '../editor/ShapePreview.vue'
 const props = defineProps<{ runtime: CanvasRuntime }>()
 
 const insertOpen = ref(false)
+const panelEl = ref<HTMLElement | null>(null)
+const dragging = ref(false)
+let drag: {
+  kind: ShapeKind
+  pointerId: number
+  startX: number
+  startY: number
+  active: boolean
+} | null = null
+let suppressClick = false
 
 function pickShape(kind: ShapeKind): void {
+  if (suppressClick) {
+    suppressClick = false
+    return
+  }
   insertOpen.value = false
   props.runtime.setPendingShape(kind)
   props.runtime.focus()
@@ -26,15 +40,99 @@ function pickShape(kind: ShapeKind): void {
 
 function toggleInsert(): void {
   if (props.runtime.ui.readOnly) return
+  if (insertOpen.value) cancelDrag()
   insertOpen.value = !insertOpen.value
 }
 
-function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape' && insertOpen.value) insertOpen.value = false
+function overPanel(event: PointerEvent): boolean {
+  const rect = panelEl.value?.getBoundingClientRect()
+  if (!rect) return false
+  return (
+    event.clientX >= rect.left &&
+    event.clientX <= rect.right &&
+    event.clientY >= rect.top &&
+    event.clientY <= rect.bottom
+  )
 }
 
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown))
+function onPointerDown(event: PointerEvent, kind: ShapeKind): void {
+  if (event.button !== 0) return
+  drag = {
+    kind,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    active: false
+  }
+  try {
+    ;(event.currentTarget as HTMLElement).setPointerCapture?.(event.pointerId)
+  } catch {
+    /* 合成事件/没有活动指针时忽略 */
+  }
+}
+
+function onPointerMove(event: PointerEvent): void {
+  const state = drag
+  if (!state || event.pointerId !== state.pointerId) return
+  if (!state.active) {
+    if (Math.hypot(event.clientX - state.startX, event.clientY - state.startY) < 4) return
+    state.active = true
+    dragging.value = true
+  }
+  if (overPanel(event)) props.runtime.clearInsertPreview()
+  else props.runtime.showInsertPreview(state.kind, event.clientX, event.clientY)
+}
+
+function finishDrag(event: PointerEvent, cancelled: boolean): void {
+  const state = drag
+  if (!state || event.pointerId !== state.pointerId) return
+  drag = null
+  dragging.value = false
+  try {
+    ;(event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId)
+  } catch {
+    /* 忽略 */
+  }
+  if (!state.active) return
+  suppressClick = true
+  props.runtime.clearInsertPreview()
+  if (cancelled || overPanel(event)) return
+  if (props.runtime.insertShapeAt(state.kind, event.clientX, event.clientY)) {
+    insertOpen.value = false
+  }
+}
+
+function onPointerUp(event: PointerEvent): void {
+  finishDrag(event, false)
+}
+
+function onPointerCancel(event: PointerEvent): void {
+  finishDrag(event, true)
+}
+
+function cancelDrag(): void {
+  if (!drag) return
+  drag = null
+  dragging.value = false
+  props.runtime.clearInsertPreview()
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && insertOpen.value) {
+    cancelDrag()
+    insertOpen.value = false
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('blur', cancelDrag)
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('blur', cancelDrag)
+  cancelDrag()
+})
 
 function zoomPercent(): string {
   return `${Math.round(props.runtime.ui.scale * 100)}%`
@@ -43,7 +141,7 @@ function zoomPercent(): string {
 
 <template>
   <div class="canvas-toolbar imark-toolbar" role="toolbar" aria-label="画布工具">
-    <div class="canvas-tool-group canvas-insert-wrap">
+    <div class="canvas-tool-group canvas-insert-wrap" :class="{ 'is-dragging': dragging }">
       <button
         class="canvas-tool-btn canvas-insert-toggle"
         :class="{ active: insertOpen || runtime.ui.tool === 'shape' }"
@@ -53,7 +151,7 @@ function zoomPercent(): string {
         插入
       </button>
       <div v-if="insertOpen" class="canvas-insert-mask" @click="insertOpen = false" />
-      <div v-if="insertOpen" class="canvas-insert-panel" aria-label="插入">
+      <div v-if="insertOpen" ref="panelEl" class="canvas-insert-panel" aria-label="插入">
         <section v-for="group in SHAPE_GROUPS" :key="group.title" class="shape-group">
           <div class="shape-group-title">{{ group.title }}</div>
           <div class="shape-grid">
@@ -64,6 +162,10 @@ function zoomPercent(): string {
               :class="{ active: runtime.ui.pendingShape === item.kind }"
               type="button"
               @click="pickShape(item.kind)"
+              @pointerdown="onPointerDown($event, item.kind)"
+              @pointermove="onPointerMove"
+              @pointerup="onPointerUp"
+              @pointercancel="onPointerCancel"
             >
               <ShapePreview :shape="item.kind" />
               <span>{{ item.label }}</span>

@@ -13,6 +13,11 @@
  * 插件侧不需要自己重试。
  */
 import type {
+  CanvasEditorConfig,
+  CoreApi,
+  CoreDocument,
+  CoreStatus,
+  CoreUpdateResult,
   DiscardChoice,
   DocumentStateReport,
   MenuCommand,
@@ -20,9 +25,13 @@ import type {
   WindowApi
 } from '@shared/api'
 import {
+  HOST_CONFIG,
+  HOST_CORE_CHANGED,
+  HOST_LOAD,
   HOST_MENU,
   HOST_NEW,
   HOST_OPEN,
+  HOST_RENAME,
   HOST_REQUEST,
   HOST_RESPONSE,
   type HostMethod,
@@ -39,9 +48,19 @@ const pending = new Map<number, Pending>()
 const menuListeners = new Set<(command: MenuCommand) => void>()
 const openListeners = new Set<(path: string) => void>()
 const newListeners = new Set<(path: string) => void>()
+const loadListeners = new Set<
+  (payload: { text: string; name?: string; loadId?: string }) => void
+>()
+const renameListeners = new Set<(from: string, to: string) => void>()
+const coreChangedListeners = new Set<(document: CoreDocument) => void>()
+const configListeners = new Set<(config: CanvasEditorConfig) => void>()
 const pendingMenus: MenuCommand[] = []
+const pendingRenames: Array<{ from: string; to: string }> = []
+const pendingCoreChanged: CoreDocument[] = []
+let pendingConfig: CanvasEditorConfig | null = null
 let pendingOpen: string | null = null
 let pendingNew: string | null = null
+let pendingLoad: { text: string; name?: string; loadId?: string } | null = null
 let seq = 0
 
 function postToHost(message: unknown): void {
@@ -93,6 +112,20 @@ function flushNew(): void {
   for (const listener of [...newListeners]) listener(path)
 }
 
+function flushLoad(): void {
+  const payload = pendingLoad
+  if (!payload || loadListeners.size === 0) return
+  pendingLoad = null
+  for (const listener of [...loadListeners]) listener(payload)
+}
+
+function flushRename(): void {
+  while (pendingRenames.length && renameListeners.size > 0) {
+    const item = pendingRenames.shift()!
+    for (const listener of [...renameListeners]) listener(item.from, item.to)
+  }
+}
+
 function onHostMessage(data: HostToWebviewMessage): void {
   if (data.type === HOST_RESPONSE) {
     const entry = pending.get(data.id)
@@ -115,6 +148,41 @@ function onHostMessage(data: HostToWebviewMessage): void {
   if (data.type === HOST_NEW) {
     if (newListeners.size === 0) pendingNew = data.path
     else for (const listener of [...newListeners]) listener(data.path)
+    return
+  }
+  if (data.type === HOST_LOAD) {
+    const payload = { text: data.text, name: data.name, loadId: data.loadId }
+    if (loadListeners.size === 0) pendingLoad = payload
+    else for (const listener of [...loadListeners]) listener(payload)
+    return
+  }
+  if (data.type === HOST_RENAME) {
+    if (renameListeners.size === 0) pendingRenames.push({ from: data.from, to: data.to })
+    else for (const listener of [...renameListeners]) listener(data.from, data.to)
+    return
+  }
+  if (data.type === HOST_CORE_CHANGED) {
+    if (coreChangedListeners.size === 0) pendingCoreChanged.push(data.document)
+    else for (const listener of [...coreChangedListeners]) listener(data.document)
+    return
+  }
+  if (data.type === HOST_CONFIG) {
+    if (configListeners.size === 0) pendingConfig = data.config
+    else for (const listener of [...configListeners]) listener(data.config)
+  }
+}
+
+function flushConfig(): void {
+  const config = pendingConfig
+  if (!config || configListeners.size === 0) return
+  pendingConfig = null
+  for (const listener of [...configListeners]) listener(config)
+}
+
+function flushCoreChanged(): void {
+  while (pendingCoreChanged.length && coreChangedListeners.size > 0) {
+    const document = pendingCoreChanged.shift()!
+    for (const listener of [...coreChangedListeners]) listener(document)
   }
 }
 
@@ -161,6 +229,27 @@ function toBase64(bytes: Uint8Array): string {
   return btoa(binary)
 }
 
+const core: CoreApi = {
+  open: path => request('core-open', { path }),
+  create: input => request('core-create', input),
+  update: (docId: string, text: string, baseRevision?: number): Promise<CoreUpdateResult> =>
+    request('core-update', {
+      docId,
+      text,
+      ...(baseRevision !== undefined ? { baseRevision } : {})
+    }),
+  markSaved: input => request('core-saved', input),
+  rename: (docId: string, path: string, name?: string) =>
+    request('core-rename', { docId, path, ...(name ? { name } : {}) }),
+  close: (docId: string) => request('core-close', { docId }).then(() => undefined),
+  status: (): Promise<CoreStatus> => request('core-status', undefined),
+  onChanged: cb => {
+    coreChangedListeners.add(cb)
+    flushCoreChanged()
+    return () => coreChangedListeners.delete(cb)
+  }
+}
+
 const api: WindowApi = {
   openFileDialog: () => request('open-dialog', undefined),
   saveFileDialog: (options: SaveFileDialogOptions) => request('save-dialog', { options }),
@@ -169,6 +258,7 @@ const api: WindowApi = {
   writeFileBytes: (path, data) =>
     request('write-bytes', { path, base64: toBase64(data) }).then(() => undefined),
   confirmDiscard: (fileName): Promise<DiscardChoice> => request('confirm', { fileName }),
+  core,
   // 拖进来的文件在跨源 iframe 里拿不到绝对路径;返回空串让应用忽略这次拖放
   getPathForFile: () => '',
   onMenuCommand: cb => {
@@ -188,6 +278,22 @@ const api: WindowApi = {
     newListeners.add(cb)
     flushNew()
     return () => newListeners.delete(cb)
+  },
+  onLoadCanvas: cb => {
+    loadListeners.add(cb)
+    flushLoad()
+    return () => loadListeners.delete(cb)
+  },
+  onRenamed: cb => {
+    renameListeners.add(cb)
+    flushRename()
+    return () => renameListeners.delete(cb)
+  },
+  getCanvasConfig: () => request('config', undefined),
+  onCanvasConfigChanged: cb => {
+    configListeners.add(cb)
+    flushConfig()
+    return () => configListeners.delete(cb)
   },
   reportDocument: (state: DocumentStateReport) => notify('report', { state })
 }

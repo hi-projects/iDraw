@@ -71,7 +71,28 @@ function hasCjk(text: string): boolean {
 function svgDataUrl(text: string): string | null {
   if (!text || text.length > MAX_PREVIEW_TEXT) return null
   // 预览去掉文件自带的白色页面,露出单元格背景,让缩略图跟随主题变深
-  const preview = text.replace(/<rect\b[^>]*\bdata-idraw-page="1"[^>]*\/>/i, '')
+  let preview = text.replace(/<rect\b[^>]*\bdata-idraw-page="1"[^>]*\/>/i, '')
+  // 按内容边界(data-idraw-fit)裁切缩略图,避免整张页面的空白把内容缩得很小/偏离中心
+  const fit = /\bdata-idraw-fit="([^"]+)"/i.exec(preview)
+  if (fit) {
+    const parts = fit[1]!.trim().split(/[\s,]+/).map(Number)
+    if (parts.length === 4 && parts.every(Number.isFinite) && parts[2]! > 0 && parts[3]! > 0) {
+      const [x, y, w, h] = parts as [number, number, number, number]
+      preview = preview.replace(/<svg\b([^>]*)>/i, (_match, attrs: string) => {
+        let next = attrs
+        const setAttr = (name: string, value: string): void => {
+          const re = new RegExp(`(^|\\s)${name}="[^"]*"`, 'i')
+          next = re.test(next)
+            ? next.replace(re, `$1${name}="${value}"`)
+            : `${next} ${name}="${value}"`
+        }
+        setAttr('viewBox', `${x} ${y} ${w} ${h}`)
+        setAttr('width', String(w))
+        setAttr('height', String(h))
+        return `<svg${next}>`
+      })
+    }
+  }
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(preview || text)}`
 }
 

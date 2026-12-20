@@ -102,6 +102,14 @@ export interface WorkspaceApi {
   forget(kind: RecentKind, path: string): Promise<void>
 }
 
+/** 画布编辑器的宿主配置(目前来自 iMark 扩展设置「自动保存」分组) */
+export interface CanvasEditorConfig {
+  /** 停止编辑后是否自动写回当前已有路径的画布文件 */
+  autoSave: boolean
+  /** 自动保存间隔(秒,1–60) */
+  autoSaveDelay: number
+}
+
 /** 嵌入宿主(iMark 插件)时上报的文档状态;独立运行时不会用到 */
 export interface DocumentStateReport {
   path: string | null
@@ -109,6 +117,67 @@ export interface DocumentStateReport {
   dirty: boolean
   /** 有未保存修改时的当前 SVG 文本;宿主用于关闭/崩溃后的恢复草稿 */
   text?: string
+  /** 当前文档由宿主哪一次 HOST_LOAD 载入(未落盘画布用完保存/切换时用于归属) */
+  loadId?: string
+  /** 共享核心服务里的文档 id;有值时宿主据此关联同一张画布的会话 */
+  docId?: string
+}
+
+/**
+ * 共享核心服务(idraw-core)里的一张画布会话。
+ * 两个应用都通过这个快照读写同一份权威内容与版本号。
+ */
+export interface CoreDocument {
+  docId: string
+  path: string | null
+  name: string
+  text: string
+  revision: number
+  dirty: boolean
+}
+
+export interface CoreUpdateResult {
+  ok?: boolean
+  unchanged?: boolean
+  conflict?: boolean
+  revision?: number
+  dirty?: boolean
+  snapshot?: CoreDocument
+}
+
+export interface CoreStatus {
+  connected: boolean
+  coreVersion?: string
+  pid?: number
+  clients?: number
+  documents?: number
+  error?: string
+}
+
+/**
+ * 共享核心服务能力。独立版由主进程通过 IPC 桥接,iMark 插件由扩展宿主桥接;
+ * 界面层只看到这一套异步接口,不需要知道核心进程在哪里。
+ */
+export interface CoreApi {
+  open(path: string): Promise<CoreDocument>
+  create(input: {
+    text: string
+    name: string
+    path?: string | null
+    loadId?: string
+  }): Promise<CoreDocument>
+  update(docId: string, text: string, baseRevision?: number): Promise<CoreUpdateResult>
+  markSaved(input: {
+    docId: string
+    text: string
+    path?: string | null
+    name?: string
+  }): Promise<CoreDocument>
+  rename(docId: string, path: string, name?: string): Promise<CoreDocument>
+  close(docId: string): Promise<void>
+  status(): Promise<CoreStatus>
+  /** 其他使用者的修改或保存落盘后推送过来的最新画布快照 */
+  onChanged(cb: (document: CoreDocument) => void): () => void
 }
 
 export interface WindowApi {
@@ -144,6 +213,8 @@ export interface WindowApi {
   confirmClose?(allow: boolean): void
   /** 只由独立应用提供:仓库(工作区)管理;插件里为 undefined */
   workspace?: WorkspaceApi
+  /** 共享核心服务(iDraw / iMark 同一份运行时);不可用时为 undefined */
+  core?: CoreApi
   onMenuCommand(cb: (command: MenuCommand) => void): () => void
   /**
    * 只由嵌入宿主提供:先弹名称输入框,返回用户要新建画布的绝对路径。
@@ -152,6 +223,17 @@ export interface WindowApi {
   newCanvasDialog?(): Promise<string | null>
   /** 只由嵌入宿主提供:宿主已在别的入口问过名称,要求按这个路径新建空白画布 */
   onNewFile?(cb: (path: string) => void): () => void
+  /**
+   * 只由嵌入宿主提供:加载一份还没落盘内容的画布(例如 Mermaid 转换结果),
+   * 保存时由宿主通过 saveFileDialog 给出自动命名后的目标路径。
+   */
+  onLoadCanvas?(cb: (payload: { text: string; name?: string; loadId?: string }) => void): () => void
+  /** 只由嵌入宿主提供:当前画布被宿主改名了,更新路径、标题与后续保存目标 */
+  onRenamed?(cb: (from: string, to: string) => void): () => void
+  /** 只由嵌入宿主提供:读取画布编辑器配置(自动保存开关与间隔) */
+  getCanvasConfig?(): Promise<CanvasEditorConfig>
+  /** 只由嵌入宿主提供:扩展设置变化时推送最新编辑器配置 */
+  onCanvasConfigChanged?(cb: (config: CanvasEditorConfig) => void): () => void
   /** 启动参数 / 第二次启动 / macOS 访达里双击带进来的文件 */
   takePendingOpenFile(): Promise<string | null>
   onOpenFile(cb: (path: string) => void): () => void

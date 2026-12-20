@@ -158,3 +158,33 @@ export function baselineOffset(fontSize: number): number {
   const descent = fontSize * 0.2
   return (lineHeight - (ascent + descent)) / 2 + ascent
 }
+
+/**
+ * 编辑态 textarea 与 SVG 文字之间的基线差。
+ *
+ * SVG 的基线按 0.8em/0.2em 估算,而浏览器排版 textarea 时使用字体真实的
+ * ascent/descent(微软雅黑等中文字体通常比 0.8em 高),直接对齐会导致进入编辑
+ * 时文字向下跳一点。返回 textarea 文字相对 SVG 基线的下移量(像素,未乘缩放)。
+ */
+export function editorBaselineShift(fontSize: number, font: string): number {
+  const c = measureCtx()
+  if (!c) return 0
+  const prev = c.font
+  c.font = font
+  const m = c.measureText('字Ag')
+  c.font = prev
+  const ascent = m.fontBoundingBoxAscent
+  const descent = m.fontBoundingBoxDescent
+  if (
+    typeof ascent !== 'number' ||
+    typeof descent !== 'number' ||
+    !Number.isFinite(ascent) ||
+    !Number.isFinite(descent)
+  ) {
+    return 0
+  }
+  const lineHeight = lineHeightOf(fontSize)
+  // 浏览器行盒的基线位置按整像素落地(canvas 度量可能多出半像素)
+  const htmlBaseline = Math.floor((lineHeight - (ascent + descent)) / 2 + ascent)
+  return htmlBaseline - baselineOffset(fontSize)
+}

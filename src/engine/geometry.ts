@@ -269,14 +269,32 @@ export function resolveSides(edge: CanvasEdge, doc: CanvasDoc): { from: EdgeSide
   const fromRef = fromNode ? nodeCenter(fromNode) : fromPoint
   const toRef = toNode ? nodeCenter(toNode) : toPoint
   return {
-    from: resolveSide(edge.from, fromNode, fromPoint, fromRef, toRef, toPoint),
-    to: resolveSide(edge.to, toNode, toPoint, toRef, fromRef, fromPoint)
+    from: resolveSide(edge.from, fromNode, toNode, fromPoint, fromRef, toRef, toPoint),
+    to: resolveSide(edge.to, toNode, fromNode, toPoint, toRef, fromRef, fromPoint)
   }
+}
+
+/** free 端点正好落在某条边的中点时,返回那条边(n/e/s/w);否则 null */
+function freeMidpointSide(end: EdgeEnd): EdgeSide | null {
+  if (end.anchor !== 'free') return null
+  const eps = 0.02
+  const x = end.x
+  const y = end.y
+  if (Math.abs(x - 0.5) <= eps) {
+    if (Math.abs(y) <= eps) return 'n'
+    if (Math.abs(y - 1) <= eps) return 's'
+  }
+  if (Math.abs(y - 0.5) <= eps) {
+    if (Math.abs(x) <= eps) return 'w'
+    if (Math.abs(x - 1) <= eps) return 'e'
+  }
+  return null
 }
 
 function resolveSide(
   end: EdgeEnd,
   node: CanvasNode | null,
+  otherNode: CanvasNode | null,
   point: Point,
   ref: Point,
   otherRef: Point,
@@ -285,8 +303,30 @@ function resolveSide(
   if (end.anchor === 'n' || end.anchor === 'e' || end.anchor === 's' || end.anchor === 'w') {
     return end.anchor
   }
-  // 任意位置挂在节点上:垂直于最近的轮廓边离开,方向朝另一端;正好落在中心时退回朝另一端
   if (node && end.anchor === 'free') {
+    // Mermaid 等来源常把「接在节点某条边中点」写成一个 free 比例(如 0.5,0)。
+    // 节点被挪到另一侧并排/上下对齐后,仍死守原边会让线必须拐一个小弯才能进节点;
+    // 若另一节点已经贴在本节点的某个方向(投影重叠),就换到朝向对方的那条边,
+    // 这样两个节点对齐时线是直的。没有贴边时保持原边不动(不改变导入时的外形)。
+    const midpoint = freeMidpointSide(end)
+    if (midpoint) {
+      if (otherNode) {
+        const a = nodeCenter(node)
+        const b = nodeCenter(otherNode)
+        const overlapsY = otherNode.y < node.y + node.h && otherNode.y + otherNode.h > node.y
+        const overlapsX = otherNode.x < node.x + node.w && otherNode.x + otherNode.w > node.x
+        if (overlapsY && overlapsX) {
+          if (Math.abs(b.x - a.x) >= Math.abs(b.y - a.y)) {
+            return b.x > a.x ? 'e' : 'w'
+          }
+          return b.y > a.y ? 's' : 'n'
+        }
+        if (overlapsY && Math.abs(b.x - a.x) > 0.5) return b.x > a.x ? 'e' : 'w'
+        if (overlapsX && Math.abs(b.y - a.y) > 0.5) return b.y > a.y ? 's' : 'n'
+      }
+      return midpoint
+    }
+    // 任意位置挂在节点上:垂直于最近的轮廓边离开,方向朝另一端;正好落在中心时退回朝另一端
     const c = nodeCenter(node)
     if (Math.abs(point.x - c.x) < 0.5 && Math.abs(point.y - c.y) < 0.5) {
       return sideToward(ref, otherRef)
@@ -305,6 +345,8 @@ function resolveSide(
 export function endPoint(end: EdgeEnd, node: CanvasNode | null, side?: EdgeSide): Point {
   if (node) {
     if (end.anchor === 'free') {
+      const midpoint = freeMidpointSide(end)
+      if (midpoint && side) return anchorPoint(node, side)
       return { x: node.x + end.x * node.w, y: node.y + end.y * node.h }
     }
     const placed = end.anchor === 'auto' ? (side ?? 'e') : end.anchor
@@ -484,9 +526,17 @@ export function edgeGeometry(edge: CanvasEdge, doc: CanvasDoc): EdgeGeometry {
   const from = endPoint(edge.from, fromNode, sides.from)
   const to = endPoint(edge.to, toNode, sides.to)
 
-  const manualPoints = (edge.waypoints ?? []).filter(
-    p => Number.isFinite(p.x) && Number.isFinite(p.y)
-  )
+  // 带折点的连线如果某端是「边中点的 free 端点」,且节点移动后该端已经换到
+  // 朝向对方节点的另一条边(例如两个节点改成并排对齐),旧折点就是上一套布局的
+  // 残留,继续使用会把线拉成绕远的大折线;此时忽略折点按新朝向自动布线。
+  const storedFromSide = freeMidpointSide(edge.from)
+  const storedToSide = freeMidpointSide(edge.to)
+  const waypointsStale =
+    (storedFromSide !== null && storedFromSide !== sides.from) ||
+    (storedToSide !== null && storedToSide !== sides.to)
+  const manualPoints = waypointsStale
+    ? []
+    : (edge.waypoints ?? []).filter(p => Number.isFinite(p.x) && Number.isFinite(p.y))
 
   if (edge.routing === 'curve') {
     const curve = curveRoute(from, to, sides.from, sides.to)

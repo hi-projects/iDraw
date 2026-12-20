@@ -1,6 +1,10 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { IPC } from '@shared/ipc'
 import type {
+  CoreApi,
+  CoreDocument,
+  CoreStatus,
+  CoreUpdateResult,
   DiscardChoice,
   MenuCommand,
   RecentEntry,
@@ -59,6 +63,24 @@ const workspace: WorkspaceApi = {
     request<void>(IPC.WorkspaceForget, { kind, path })
 }
 
+const core: CoreApi = {
+  open: (path: string) => request<CoreDocument>(IPC.CoreOpen, { path }),
+  create: input => request<CoreDocument>(IPC.CoreCreate, input),
+  update: (docId: string, text: string, baseRevision?: number) =>
+    request<CoreUpdateResult>(IPC.CoreUpdate, {
+      docId,
+      text,
+      ...(baseRevision !== undefined ? { baseRevision } : {})
+    }),
+  markSaved: input => request<CoreDocument>(IPC.CoreMarkSaved, input),
+  rename: (docId: string, path: string, name?: string) =>
+    request<CoreDocument>(IPC.CoreRename, { docId, path, ...(name ? { name } : {}) }),
+  close: (docId: string) =>
+    request<null>(IPC.CoreClose, { docId }).then(() => undefined),
+  status: () => request<CoreStatus>(IPC.CoreStatus),
+  onChanged: cb => subscribe<CoreDocument>(IPC.CoreChanged, cb)
+}
+
 const api: WindowApi = {
   openFileDialog: () => request<string | null>(IPC.FileOpenDialog),
   saveFileDialog: (o: SaveFileDialogOptions) => request<string | null>(IPC.FileSaveDialog, o),
@@ -80,6 +102,7 @@ const api: WindowApi = {
   onCloseRequested: (cb: () => void) => subscribe(IPC.WindowCloseRequested, cb),
   confirmClose: (allow: boolean) => ipcRenderer.send(IPC.WindowCloseDecision, allow),
   workspace,
+  core,
   onMenuCommand: (cb: (command: MenuCommand) => void) =>
     subscribe<MenuCommand>(IPC.MenuCommand, cb),
   takePendingOpenFile: () => request<string | null>(IPC.TakePendingOpenFile),

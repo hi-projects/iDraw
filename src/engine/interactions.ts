@@ -101,6 +101,8 @@ type Drag =
       orig: Map<string, { x: number; y: number }>
       primary: string
       edgeIds: Set<string>
+      /** 两端都在选区内的带折点连线:整组移动时折点随组平移 */
+      waypointEdges: Map<string, CanvasEdge>
       moved: boolean
     }
   | {
@@ -152,11 +154,22 @@ type Drag =
       moved: boolean
     }
   | {
-      /** 拖动连线的折点:自动布线的拐角第一次拖动后固定为手动折线 */
+      /** 拖动连线的折点(曲线贝塞尔控制点) */
       kind: 'edge-waypoint'
       edgeId: string
       index: number
       before: CanvasEdge
+      moved: boolean
+    }
+  | {
+      /** 直接拖动折线(正交/直线)的某一节线段 */
+      kind: 'edge-segment'
+      edgeId: string
+      index: number
+      axis: 'h' | 'v'
+      before: CanvasEdge
+      points: Point[]
+      start: Point
       moved: boolean
     }
 
@@ -182,6 +195,47 @@ function normalizeRect(a: Point, b: Point): Rect {
     w: Math.abs(b.x - a.x),
     h: Math.abs(b.y - a.y)
   }
+}
+
+function edgeEndsInGroup(edge: CanvasEdge, nodeIds: ReadonlySet<string>): boolean {
+  return (
+    edge.from.node !== null &&
+    edge.to.node !== null &&
+    nodeIds.has(edge.from.node) &&
+    nodeIds.has(edge.to.node)
+  )
+}
+
+/** 两端都在移动选区内的带折点连线(快照原值,用于整组平移与撤销) */
+function groupWaypointEdges(doc: CanvasDoc, nodeIds: ReadonlySet<string>): Map<string, CanvasEdge> {
+  const out = new Map<string, CanvasEdge>()
+  for (const edge of edgesOf(doc, nodeIds)) {
+    if (!edge.waypoints || edge.waypoints.length === 0) continue
+    if (edgeEndsInGroup(edge, nodeIds)) out.set(edge.id, cloneEdge(edge))
+  }
+  return out
+}
+
+/**
+ * 只有整组平移时才移动折点;单端节点移动保留原折点 —— 盲目清掉会让整条线
+ * 按自动路由大幅改道(穿过其它节点)。端点边中点朝向变化的情形交给 edgeGeometry
+ * 在几何层自动切换朝向并忽略过期折点。
+ */
+function offsetWaypoints(edge: CanvasEdge, original: CanvasEdge, dx: number, dy: number): void {
+  if (!original.waypoints) return
+  edge.waypoints = original.waypoints.map(p => ({
+    x: Math.round((p.x + dx) * 100) / 100,
+    y: Math.round((p.y + dy) * 100) / 100
+  }))
+}
+
+function waypointsChanged(
+  a: Array<{ x: number; y: number }> | undefined,
+  b: Array<{ x: number; y: number }> | undefined
+): boolean {
+  if (!a && !b) return false
+  if (!a || !b || a.length !== b.length) return true
+  return a.some((p, i) => p.x !== b[i]!.x || p.y !== b[i]!.y)
 }
 
 function rectsIntersect(a: Rect, b: Rect): boolean {
@@ -217,6 +271,38 @@ function round4(n: number): number {
   return Math.round(n * 10000) / 10000
 }
 
+/**
+ * 合并连续重复点并去掉共线的中间点,得到路径上肉眼可见的每一节线段。
+ * 拖动线段时以这些线段为单位,避免自动布线里多出来的共线点把一节拆成几节。
+ */
+function simplifyPolyline(points: Point[]): Point[] {
+  const out: Point[] = []
+  for (const p of points) {
+    const last = out[out.length - 1]
+    if (last && Math.abs(last.x - p.x) < 0.01 && Math.abs(last.y - p.y) < 0.01) continue
+    while (out.length >= 2) {
+      const a = out[out.length - 2]!
+      const b = out[out.length - 1]!
+      const dx1 = b.x - a.x
+      const dy1 = b.y - a.y
+      const dx2 = p.x - b.x
+      const dy2 = p.y - b.y
+      const len1 = Math.hypot(dx1, dy1)
+      const len2 = Math.hypot(dx2, dy2)
+      if (len1 < 0.01 || len2 < 0.01) {
+        out.pop()
+        continue
+      }
+      const sin = Math.abs(dx1 * dy2 - dy1 * dx2) / (len1 * len2)
+      const dot = dx1 * dx2 + dy1 * dy2
+      if (sin < 0.001 && dot >= 0) out.pop()
+      else break
+    }
+    out.push(p)
+  }
+  return out
+}
+
 /** 对齐吸附:移动中的包围盒与其它节点的边/中心差在阈值内就贴上去 */
 function alignSnap(
   moving: CanvasNode[],
@@ -225,9 +311,16 @@ function alignSnap(
   doc: CanvasDoc,
   exclude: ReadonlySet<string>,
   threshold: number
-): { dx: number; dy: number; guides: Guide[] } {
+): {
+  dx: number
+  dy: number
+  guides: Guide[]
+  /** 选中时相对 raw 位移的修正量;null 表示该轴没有命中 */
+  bestX: number | null
+  bestY: number | null
+} {
   const box = shiftedBounds(moving, dx, dy)
-  if (!box) return { dx, dy, guides: [] }
+  if (!box) return { dx, dy, guides: [], bestX: null, bestY: null }
   let bestX: number | null = null
   let bestY: number | null = null
   const mineX = [box.x, box.x + box.w / 2, box.x + box.w]
@@ -255,7 +348,7 @@ function alignSnap(
   }
   const nx = dx + (bestX ?? 0)
   const ny = dy + (bestY ?? 0)
-  return { dx: nx, dy: ny, guides: collectGuides(moving, nx, ny, doc, exclude) }
+  return { dx: nx, dy: ny, guides: collectGuides(moving, nx, ny, doc, exclude), bestX, bestY }
 }
 
 /**
@@ -475,7 +568,7 @@ export class Interactions {
           before: cloneEdge(endHit.edge),
           moved: false
         }
-        this.host.setCursor('crosshair')
+        this.host.setCursor('move')
         return
       }
     }
@@ -559,6 +652,31 @@ export class Interactions {
         orig: new Map(before.map(n => [n.id, { x: n.x, y: n.y }])),
         primary: node.id,
         edgeIds: new Set(edgesOf(this.host.doc, ids).map(x => x.id)),
+        waypointEdges: groupWaypointEdges(this.host.doc, ids),
+        moved: false
+      }
+      this.host.setCursor('move')
+      return
+    }
+
+    // 折线(正交/直线)的线段:直接按住拖动这一节,不再依赖折点手柄;
+    // 未选中的连线也可以直接拖,顺手把它选中
+    const segment = e.shiftKey ? null : this.edgeSegmentAt(e)
+    if (segment) {
+      this.setHoverNode(null)
+      this.host.setPreview(null, null)
+      const before = cloneEdge(segment.edge)
+      if (!this.host.selected.has(segment.edge.id)) {
+        this.host.setSelection([segment.edge.id])
+      }
+      this.drag = {
+        kind: 'edge-segment',
+        edgeId: segment.edge.id,
+        index: segment.index,
+        axis: segment.axis,
+        before,
+        points: segment.points,
+        start: p,
         moved: false
       }
       this.host.setCursor('move')
@@ -606,22 +724,57 @@ export class Interactions {
       case 'move': {
         const rawDx = p.x - drag.start.x
         const rawDy = p.y - drag.start.y
-        // 拖动和方向键一致,按 1 个单位步进;再叠加边/中心对齐的磁性吸附,
+        // 拖动和方向键一致,按 1 个单位步进;再叠加节点/边/中心/连接线对齐的磁性吸附,
         // 这样既不会像 20px 网格那样跳格,也能精确对齐到其它形状的中线
-        let dx = Math.round(rawDx)
-        let dy = Math.round(rawDy)
+        const rawDxRounded = Math.round(rawDx)
+        const rawDyRounded = Math.round(rawDy)
+        let dx = rawDxRounded
+        let dy = rawDyRounded
         if (this.host.snapEnabled()) {
+          const threshold = 6 / this.host.viewport.scale
           const snap = alignSnap(
             drag.before,
-            dx,
-            dy,
+            rawDxRounded,
+            rawDyRounded,
             this.host.doc,
             new Set(drag.before.map(n => n.id)),
-            6 / this.host.viewport.scale
+            threshold
           )
-          dx = snap.dx
-          dy = snap.dy
-          this.host.setGuides(snap.guides)
+          // 节点对齐之外,再让被拖动节点上的连线端点/线段与其它连线对齐;
+          // 两个候选里取离指针更近的那个,避免节点边框吸附把连线对齐「抢走」
+          const edgeSnap = this.alignNodeEdgeSnap(drag, rawDxRounded, rawDyRounded, threshold)
+          const nodeGuidesX = snap.guides.filter(g => g.axis === 'x')
+          const nodeGuidesY = snap.guides.filter(g => g.axis === 'y')
+          let diffX = snap.bestX
+          let diffY = snap.bestY
+          let guideX: number | null = nodeGuidesX[nodeGuidesX.length - 1]?.value ?? null
+          let guideY: number | null = nodeGuidesY[nodeGuidesY.length - 1]?.value ?? null
+          let edgeX = false
+          let edgeY = false
+          if (edgeSnap.dx !== null && (diffX === null || Math.abs(edgeSnap.dx) < Math.abs(diffX))) {
+            diffX = edgeSnap.dx
+            guideX = edgeSnap.guideX
+            edgeX = true
+          }
+          if (edgeSnap.dy !== null && (diffY === null || Math.abs(edgeSnap.dy) < Math.abs(diffY))) {
+            diffY = edgeSnap.dy
+            guideY = edgeSnap.guideY
+            edgeY = true
+          }
+          dx = rawDxRounded + (diffX ?? 0)
+          dy = rawDyRounded + (diffY ?? 0)
+          const guides: Guide[] = []
+          if (edgeX) {
+            if (guideX !== null) guides.push({ axis: 'x', value: guideX })
+          } else {
+            guides.push(...nodeGuidesX)
+          }
+          if (edgeY) {
+            if (guideY !== null) guides.push({ axis: 'y', value: guideY })
+          } else {
+            guides.push(...nodeGuidesY)
+          }
+          this.host.setGuides(guides)
         } else {
           this.host.setGuides([])
         }
@@ -630,6 +783,11 @@ export class Interactions {
           if (!node) continue
           node.x = Math.round((n.x + dx) * 100) / 100
           node.y = Math.round((n.y + dy) * 100) / 100
+        }
+        // 整组移动:两端都在选区内的连线折点随组平移,保持整体形状
+        for (const [id, original] of drag.waypointEdges) {
+          const edge = this.host.doc.edges.find(e => e.id === id)
+          if (edge) offsetWaypoints(edge, original, dx, dy)
         }
         drag.moved = true
         this.host.renderFast(
@@ -778,7 +936,7 @@ export class Interactions {
           end.y = round2(p.y)
         }
         drag.moved = true
-        this.host.setCursor('crosshair')
+        this.host.setCursor('move')
         // 显示候选节点的四个锚点,吸附时能看清落在哪个特殊点上
         this.host.setPreview(null, target)
         this.host.renderFast(new Set(), new Set([edge.id]))
@@ -816,6 +974,21 @@ export class Interactions {
         waypoint.y = round2(snapped.point.y)
         this.host.setGuides(snapped.guides)
         drag.moved = true
+        this.host.setCursor('move')
+        this.host.renderFast(new Set(), new Set([edge.id]))
+        this.host.renderOverlay()
+        break
+      }
+      case 'edge-segment': {
+        const edge = this.host.doc.edges.find(x => x.id === drag.edgeId)
+        if (!edge) break
+        if (!drag.moved) {
+          const threshold = 2 / this.host.viewport.scale
+          if (Math.hypot(p.x - drag.start.x, p.y - drag.start.y) < threshold) break
+          drag.moved = true
+        }
+        const guides = this.moveEdgeSegment(edge, drag, p)
+        this.host.setGuides(guides)
         this.host.setCursor('move')
         this.host.renderFast(new Set(), new Set([edge.id]))
         this.host.renderOverlay()
@@ -919,6 +1092,12 @@ export class Interactions {
           .map(cloneNode)
         if (drag.moved) {
           const diff = nodeDiffPatches(drag.before, after)
+          for (const [id, original] of drag.waypointEdges) {
+            const edge = this.host.doc.edges.find(e => e.id === id)
+            if (!edge || !waypointsChanged(original.waypoints, edge.waypoints)) continue
+            diff.undo.push({ op: 'replaceEdge', id, edge: original })
+            diff.redo.push({ op: 'replaceEdge', id, edge: cloneEdge(edge) })
+          }
           this.host.commitApplied(diff.undo, diff.redo)
           this.host.renderAll()
         }
@@ -984,6 +1163,18 @@ export class Interactions {
         this.host.setCursor('default')
         break
       }
+      case 'edge-segment': {
+        const edge = this.host.doc.edges.find(x => x.id === drag.edgeId)
+        if (edge && drag.moved) {
+          this.host.commitApplied(
+            [{ op: 'replaceEdge', id: edge.id, edge: drag.before }],
+            [{ op: 'replaceEdge', id: edge.id, edge: cloneEdge(edge) }]
+          )
+          this.host.renderAll()
+        }
+        this.host.setCursor('default')
+        break
+      }
       case 'marquee':
         this.host.setSelection(this.marqueeSelection({ ...drag, current: p }), drag.additive ? 'add' : 'replace')
         this.host.setCursor('default')
@@ -1022,11 +1213,11 @@ export class Interactions {
       this.host.setCursor('default')
       return
     }
-    // 已选中连线的端点:显示十字光标,提示可以拖动重挂
+    // 已选中连线的端点:与折点一样显示移动光标,提示可以拖动重挂
     if (!this.host.readOnly && this.edgeEndAt(e)) {
       this.setHoverNode(null)
       this.setHoverEdge(null)
-      this.host.setCursor('crosshair')
+      this.host.setCursor('move')
       return
     }
     // 已选中连线的折点:提示可以拖动改路由
@@ -1043,6 +1234,16 @@ export class Interactions {
       this.host.setCursor('grab')
       return
     }
+    // 折线的线段(选中或未选中都可以直接拖来改路由)
+    if (!this.host.readOnly && !hitNode(this.host.doc, p)) {
+      const segment = this.edgeSegmentAt(e)
+      if (segment) {
+        this.setHoverNode(null)
+        this.setHoverEdge(segment.edge.id)
+        this.host.setCursor('move')
+        return
+      }
+    }
     const node = hitNode(this.host.doc, p)
     const changed = (node?.id ?? null) !== this.hoverNodeId
     this.setHoverNode(node)
@@ -1056,8 +1257,14 @@ export class Interactions {
       this.host.setCursor(this.host.tool === 'pan' ? 'grab' : 'default')
     } else {
       this.setHoverEdge(null)
-      // 连线工具/锚点上空悬浮不再变十字:只有按下开始拖动后才切换
-      this.host.setCursor(this.host.readOnly || this.host.tool === 'edge' ? 'default' : 'move')
+      if (this.host.readOnly || this.host.tool === 'edge') {
+        this.host.setCursor('default')
+      } else if (this.anchorAt(node, p) || this.nearNodeOutline(node, p)) {
+        // 节点边框/锚点是起连线的位置:显示十字,和拖线一致
+        this.host.setCursor('crosshair')
+      } else {
+        this.host.setCursor('move')
+      }
     }
   }
 
@@ -1208,8 +1415,126 @@ export class Interactions {
   }
 
   /**
-   * 折点拖动时的对齐吸附:吸附到节点的左/中/右、上/中/下三线,本边两端,
-   * 以及这条边的其它折点。与节点拖动共用「网格吸附」开关,并显示参考线。
+   * 按拖拽位移构造临时文档:移动中的节点换到新位置,组内连线折点同步平移。
+   * 不修改真实文档,用于拖节点时预览/计算连线几何。
+   */
+  private shiftedDoc(drag: Extract<Drag, { kind: 'move' }>, dx: number, dy: number): CanvasDoc {
+    const moves = new Map(drag.before.map(n => [n.id, n]))
+    const nodes = this.host.doc.nodes.map(n => {
+      const b = moves.get(n.id)
+      return b ? { ...n, x: b.x + dx, y: b.y + dy } : n
+    })
+    const edges = this.host.doc.edges.map(e => {
+      const original = drag.waypointEdges.get(e.id)
+      if (!original?.waypoints) return e
+      return {
+        ...e,
+        waypoints: original.waypoints.map(p => ({ x: p.x + dx, y: p.y + dy }))
+      }
+    })
+    return { ...this.host.doc, nodes, edges }
+  }
+
+  /**
+   * 拖动节点时的连线对齐吸附:
+   * - 单端挂在移动节点上的连线,让两端端点对齐(竖直线共 x / 水平线共 y),
+   *   把两节点间本该笔直的线拉直;
+   * - 移动连线中被带动的水平/垂直线段,吸附到其它静止连线的线段直线。
+   * 返回相对当前位移的修正量;由调用方与节点对齐结果合并并显示参考线。
+   */
+  private alignNodeEdgeSnap(
+    drag: Extract<Drag, { kind: 'move' }>,
+    dx: number,
+    dy: number,
+    threshold: number
+  ): { dx: number | null; dy: number | null; guideX: number | null; guideY: number | null } {
+    const movingIds = new Set(drag.before.map(n => n.id))
+    const originalDoc = this.shiftedDoc(drag, 0, 0)
+    const tempDoc = this.shiftedDoc(drag, dx, dy)
+    const xs: number[] = []
+    const ys: number[] = []
+    for (const other of this.host.doc.edges) {
+      if (drag.edgeIds.has(other.id)) continue
+      const g = edgeGeometry(other, this.host.doc)
+      for (const q of simplifyPolyline(g.points)) {
+        xs.push(q.x)
+        ys.push(q.y)
+      }
+    }
+    let bestDx: number | null = null
+    let bestDy: number | null = null
+    let guideX: number | null = null
+    let guideY: number | null = null
+    const considerX = (target: number, current: number): void => {
+      const diff = target - current
+      if (Math.abs(diff) > threshold) return
+      if (bestDx === null || Math.abs(diff) < Math.abs(bestDx)) {
+        bestDx = diff
+        guideX = target
+      }
+    }
+    const considerY = (target: number, current: number): void => {
+      const diff = target - current
+      if (Math.abs(diff) > threshold) return
+      if (bestDy === null || Math.abs(diff) < Math.abs(bestDy)) {
+        bestDy = diff
+        guideY = target
+      }
+    }
+    const hasVerticalAt = (pts: Point[], x: number): boolean =>
+      pts.some(
+        (p, i) =>
+          i + 1 < pts.length &&
+          Math.abs(p.x - pts[i + 1]!.x) < 0.5 &&
+          Math.abs(p.x - x) < 0.5 &&
+          Math.abs(p.y - pts[i + 1]!.y) >= 0.5
+      )
+    const hasHorizontalAt = (pts: Point[], y: number): boolean =>
+      pts.some(
+        (p, i) =>
+          i + 1 < pts.length &&
+          Math.abs(p.y - pts[i + 1]!.y) < 0.5 &&
+          Math.abs(p.y - y) < 0.5 &&
+          Math.abs(p.x - pts[i + 1]!.x) >= 0.5
+      )
+    for (const edge of this.host.doc.edges) {
+      if (!drag.edgeIds.has(edge.id)) continue
+      const original = simplifyPolyline(edgeGeometry(edge, originalDoc).points)
+      const g = edgeGeometry(edge, tempDoc)
+      const fromMoving = edge.from.node !== null && movingIds.has(edge.from.node)
+      const toMoving = edge.to.node !== null && movingIds.has(edge.to.node)
+      // 一端在移动节点、一端在静止节点:两端朝向同轴时把端点坐标对齐成直线
+      if (fromMoving !== toMoving) {
+        const movingEnd = fromMoving ? g.from : g.to
+        const stationaryEnd = fromMoving ? g.to : g.from
+        const verticalSides =
+          (g.fromSide === 'n' || g.fromSide === 's') && (g.toSide === 'n' || g.toSide === 's')
+        const horizontalSides =
+          (g.fromSide === 'e' || g.fromSide === 'w') && (g.toSide === 'e' || g.toSide === 'w')
+        if (verticalSides) considerX(stationaryEnd.x, movingEnd.x)
+        if (horizontalSides) considerY(stationaryEnd.y, movingEnd.y)
+      }
+      // 被当前位移带动的线段对齐到其它静止连线的线段
+      const pts = simplifyPolyline(g.points)
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i]!
+        const b = pts[i + 1]!
+        if (Math.abs(a.x - b.x) < 0.5 && Math.abs(a.y - b.y) >= 0.5) {
+          if (hasVerticalAt(original, a.x)) continue
+          for (const target of xs) considerX(target, a.x)
+        } else if (Math.abs(a.y - b.y) < 0.5 && Math.abs(a.x - b.x) >= 0.5) {
+          if (hasHorizontalAt(original, a.y)) continue
+          for (const target of ys) considerY(target, a.y)
+        }
+      }
+    }
+    return { dx: bestDx, dy: bestDy, guideX, guideY }
+  }
+
+  /**
+   * 折点拖动时的对齐吸附:吸附到节点的左/中/右、上/中/下三线,本边两端与
+   * 其它折点,以及**其它连线**的水平/垂直段(让拖动的线段能和别的线段对齐)。
+   * 与节点拖动共用「网格吸附」开关,并显示参考线。
    */
   private snapWaypoint(
     edge: CanvasEdge,
@@ -1232,6 +1557,16 @@ export class Interactions {
       xs.push(wp.x)
       ys.push(wp.y)
     })
+    // 其它连线的每个顶点横/纵坐标恰好是它水平/垂直段所在的直线;
+    // 把这些值加入候选,拖动中的折点就能吸附到与另一条线段共线。
+    for (const other of this.host.doc.edges) {
+      if (other.id === edge.id) continue
+      const points = edgeGeometry(other, this.host.doc).points
+      for (const q of points) {
+        xs.push(q.x)
+        ys.push(q.y)
+      }
+    }
     const pick = (values: number[], value: number): number | null => {
       let best: number | null = null
       for (const candidate of values) {
@@ -1250,19 +1585,147 @@ export class Interactions {
     return { point: { x: snappedX ?? p.x, y: snappedY ?? p.y }, guides }
   }
 
-  /** 命中连线折点手柄(屏幕距离 8px 内) */
+  /**
+   * 命中折线(正交/直线)的某节线段:返回线段序号、方向与简化后的顶点。
+   * 按图层从上到下找,曲线路由不参与直接拖线段,仍通过贝塞尔控制点手柄编辑。
+   */
+  private edgeSegmentAt(e: PointerEvent | MouseEvent): {
+    edge: CanvasEdge
+    index: number
+    axis: 'h' | 'v'
+    points: Point[]
+  } | null {
+    const p = this.host.renderer.toWorld(e.clientX, e.clientY)
+    const tol = 6 / this.host.viewport.scale
+    for (let ei = this.host.doc.edges.length - 1; ei >= 0; ei--) {
+      const edge = this.host.doc.edges[ei]!
+      if (edge.routing === 'curve') continue
+      const points = simplifyPolyline(edgeGeometry(edge, this.host.doc).points)
+      if (points.length < 2) continue
+      let best: { index: number; axis: 'h' | 'v'; dist: number } | null = null
+      for (let i = 0; i < points.length - 1; i++) {
+        const a = points[i]!
+        const b = points[i + 1]!
+        const dx = b.x - a.x
+        const dy = b.y - a.y
+        const lenSq = dx * dx + dy * dy
+        if (lenSq < 0.01) continue
+        // 只接受水平/垂直线段;斜线段(如直线路由)不做整节平移
+        let axis: 'h' | 'v'
+        if (Math.abs(dy) < 0.5 && Math.abs(dx) >= 0.5) axis = 'h'
+        else if (Math.abs(dx) < 0.5 && Math.abs(dy) >= 0.5) axis = 'v'
+        else continue
+        const t = Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / lenSq))
+        const dist = Math.hypot(p.x - (a.x + dx * t), p.y - (a.y + dy * t))
+        if (dist <= tol && (!best || dist < best.dist)) best = { index: i, axis, dist }
+      }
+      if (best) return { edge, index: best.index, axis: best.axis, points }
+    }
+    return null
+  }
+
+  /** 拖动线段时的对齐吸附:节点三线、其它连线各节线段,以及本边其它线段 */
+  private snapSegmentCoord(
+    edge: CanvasEdge,
+    axis: 'h' | 'v',
+    value: number,
+    points: Point[],
+    index: number
+  ): { coord: number; guide: Guide | null } {
+    if (!this.host.snapEnabled()) return { coord: value, guide: null }
+    const threshold = 6 / this.host.viewport.scale
+    const horizontal = axis === 'h'
+    const candidates: number[] = []
+    for (const n of this.host.doc.nodes) {
+      if (horizontal) candidates.push(n.y, n.y + n.h / 2, n.y + n.h)
+      else candidates.push(n.x, n.x + n.w / 2, n.x + n.w)
+    }
+    for (const other of this.host.doc.edges) {
+      if (other.id === edge.id) continue
+      for (const q of edgeGeometry(other, this.host.doc).points) {
+        candidates.push(horizontal ? q.y : q.x)
+      }
+    }
+    points.forEach((q, i) => {
+      if (i === index || i === index + 1) return
+      candidates.push(horizontal ? q.y : q.x)
+    })
+    let best: number | null = null
+    for (const candidate of candidates) {
+      const diff = Math.abs(candidate - value)
+      if (diff <= threshold && (best === null || diff < Math.abs(best - value))) {
+        best = candidate
+      }
+    }
+    if (best === null) return { coord: value, guide: null }
+    return {
+      coord: best,
+      guide: horizontal ? { axis: 'y', value: best } : { axis: 'x', value: best }
+    }
+  }
+
+  /**
+   * 把拖动中的那一节线段沿垂直方向平移,并保持折线正交:
+   * - 中间线段:同时移动两端拐点;
+   * - 首/尾线段:一端固定在节点端点上,在另一端补一个拐点形成绕行;
+   * - 单节折线:两端都固定时补两个拐点。
+   * 结果写入 edge.waypoints,交给现有的手动折线路由继续计算。
+   */
+  private moveEdgeSegment(
+    edge: CanvasEdge,
+    drag: Extract<Drag, { kind: 'edge-segment' }>,
+    p: Point
+  ): Guide[] {
+    const pts = drag.points
+    const n = pts.length
+    const horizontal = drag.axis === 'h'
+    const origin = horizontal ? pts[drag.index]!.y : pts[drag.index]!.x
+    const raw = origin + (horizontal ? p.y - drag.start.y : p.x - drag.start.x)
+    const snapped = this.snapSegmentCoord(edge, drag.axis, raw, pts, drag.index)
+    const coord = round2(snapped.coord)
+    const shift = (pt: Point): Point => (horizontal ? { x: pt.x, y: coord } : { x: coord, y: pt.y })
+    const first = drag.index === 0
+    const last = drag.index === n - 2
+    let next: Point[]
+    if (first && last) {
+      const a = pts[0]!
+      const b = pts[n - 1]!
+      const q1 = horizontal ? { x: a.x, y: coord } : { x: coord, y: a.y }
+      const q2 = horizontal ? { x: b.x, y: coord } : { x: coord, y: b.y }
+      next = [a, q1, q2, b]
+    } else if (first) {
+      const a = pts[0]!
+      const q = horizontal ? { x: a.x, y: coord } : { x: coord, y: a.y }
+      next = [a, q, shift(pts[1]!), ...pts.slice(2)]
+    } else if (last) {
+      const b = pts[n - 1]!
+      const q = horizontal ? { x: b.x, y: coord } : { x: coord, y: b.y }
+      next = [...pts.slice(0, n - 2), shift(pts[n - 2]!), q, b]
+    } else {
+      next = pts.map((pt, i) => (i === drag.index || i === drag.index + 1 ? shift(pt) : pt))
+    }
+    const cleaned = simplifyPolyline(next)
+    const waypoints = cleaned
+      .slice(1, -1)
+      .map(pt => ({ x: round2(pt.x), y: round2(pt.y) }))
+    if (waypoints.length > 0) edge.waypoints = waypoints
+    else delete edge.waypoints
+    return snapped.guide ? [snapped.guide] : []
+  }
+
+  /** 命中曲线控制点手柄(屏幕距离 8px 内) */
   private edgeWaypointAt(e: PointerEvent | MouseEvent): { edge: CanvasEdge; index: number } | null {
     if (this.host.selected.size !== 1) return null
     const id = this.host.selected.values().next().value
     const edge = id ? this.host.doc.edges.find(x => x.id === id) ?? null : null
-    if (!edge) return null
+    if (!edge || edge.routing !== 'curve') return null
     const rect = this.el.getBoundingClientRect()
     const cx = e.clientX - rect.left
     const cy = e.clientY - rect.top
     const g = edgeGeometry(edge, this.host.doc)
     const source =
       edge.waypoints && edge.waypoints.length > 0 ? edge.waypoints : g.points.slice(1, -1)
-    const points = edge.routing === 'curve' ? source.slice(0, 2) : source
+    const points = source.slice(0, 2)
     for (let i = 0; i < points.length; i++) {
       const p = this.host.renderer.screenOf(points[i]!.x, points[i]!.y)
       if (Math.hypot(cx - p.x, cy - p.y) <= 8) return { edge, index: i }
@@ -1275,13 +1738,20 @@ export class Interactions {
     if (this.host.selected.size !== 1) return null
     const id = this.host.selected.values().next().value
     const edge = id ? this.host.doc.edges.find(x => x.id === id) ?? null : null
-    if (!edge) return null
+    // 空标签不显示位置框,也不该抢走点击/拖动
+    if (!edge || edge.label.trim() === '') return null
     const rect = this.el.getBoundingClientRect()
     const cx = e.clientX - rect.left
     const cy = e.clientY - rect.top
     const at = edgeLabelPoint(edge, this.host.doc)
     const p = this.host.renderer.screenOf(at.x, at.y)
     return Math.abs(cx - p.x) <= 20 && Math.abs(cy - p.y) <= 14 ? edge : null
+  }
+
+  /** 指针是否贴在节点轮廓边框上(屏幕 6px 内) */
+  private nearNodeOutline(node: CanvasNode, p: Point): boolean {
+    const closest = closestPointOnNode(node, p)
+    return !!closest && closest.distance <= 6 / this.host.viewport.scale
   }
 
   private anchorAt(node: CanvasNode, p: Point): Side | null {
@@ -1560,17 +2030,28 @@ export class Interactions {
     const ids = new Set(this.host.selected)
     const before = this.host.doc.nodes.filter(n => ids.has(n.id)).map(cloneNode)
     if (before.length === 0) return
+    const waypointEdges = groupWaypointEdges(this.host.doc, ids)
     for (const n of before) {
       const node = this.host.doc.nodes.find(x => x.id === n.id)
       if (!node) continue
       node.x += dx
       node.y += dy
     }
+    for (const [id, original] of waypointEdges) {
+      const edge = this.host.doc.edges.find(e => e.id === id)
+      if (edge) offsetWaypoints(edge, original, dx, dy)
+    }
     const after = before
       .map(n => this.host.doc.nodes.find(x => x.id === n.id))
       .filter((n): n is CanvasNode => !!n)
       .map(cloneNode)
     const diff = nodeDiffPatches(before, after)
+    for (const [id, original] of waypointEdges) {
+      const edge = this.host.doc.edges.find(e => e.id === id)
+      if (!edge || !waypointsChanged(original.waypoints, edge.waypoints)) continue
+      diff.undo.push({ op: 'replaceEdge', id, edge: original })
+      diff.redo.push({ op: 'replaceEdge', id, edge: cloneEdge(edge) })
+    }
     this.host.commitApplied(diff.undo, diff.redo)
     const edgeIds = new Set(edgesOf(this.host.doc, ids).map(e => e.id))
     this.host.renderFast(ids, edgeIds)

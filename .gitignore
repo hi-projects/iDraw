@@ -2,6 +2,7 @@ node_modules/
 out/
 dist/
 .verify-ud/
+*.tsbuildinfo
 *.log
 # 插件打包产物(npm run plugin:build 生成)
 imark-plugin/webview/

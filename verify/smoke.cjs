@@ -570,6 +570,43 @@ async function main() {
     '选中连线后显示两个端点手柄',
     await waitFor(wc, "document.querySelectorAll('[data-edge-end]').length === 2")
   )
+  check(
+    '端点手柄使用与折点一致的菱形/移动光标样式',
+    await js(
+      wc,
+      `(() => {
+        const handle = document.querySelector('[data-edge-end]')
+        if (!handle) return false
+        const style = getComputedStyle(handle)
+        return handle.tagName.toLowerCase() === 'rect' && style.cursor === 'move'
+      })()`
+    )
+  )
+  check(
+    '空标签的连线选中时不显示标签位置框',
+    await js(wc, "!document.querySelector('.canvas-edge-box')")
+  )
+
+  // 给连线写上标签:有文本时才显示标签位置框,后面的拖动标签/编辑框用例才有框可抓
+  const setEdgeLabel = await js(
+    wc,
+    `(() => {
+      const surface = document.querySelector('.canvas-surface')
+      const edge = document.querySelector('[data-idraw-edge].canvas-edge-selected')
+      if (!surface || !edge) return false
+      surface.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      const ta = document.querySelector('.canvas-text-editor')
+      if (!ta) return false
+      ta.value = '流程'
+      ta.dispatchEvent(new Event('blur'))
+      return true
+    })()`
+  )
+  await wait(120)
+  check(
+    '有文本时显示标签位置框',
+    setEdgeLabel && (await waitFor(wc, "!!document.querySelector('.canvas-edge-box')"))
+  )
 
   // 拖动标签框:标签沿路径移动,路径本身不变
   const labelDrag = await js(
@@ -676,8 +713,8 @@ async function main() {
       const handle = document.querySelector('[data-edge-end="to"]')
       if (!svg || !handle) return false
       const r = svg.getBoundingClientRect()
-      const cx = r.left + Number(handle.getAttribute('cx'))
-      const cy = r.top + Number(handle.getAttribute('cy'))
+      const cx = r.left + (Number(handle.getAttribute('x')) + Number(handle.getAttribute('width')) / 2)
+      const cy = r.top + (Number(handle.getAttribute('y')) + Number(handle.getAttribute('height')) / 2)
       const fire = (type, px, py, buttons) => surface.dispatchEvent(new PointerEvent(type, {
         bubbles: true, cancelable: true, clientX: px, clientY: py,
         button: 0, buttons, pointerId: 1, isPrimary: true
@@ -717,8 +754,8 @@ async function main() {
       const handle = document.querySelector('[data-edge-end="to"]')
       if (!handle) return { ok: false, reason: 'no-handle' }
       const br = svg.getBoundingClientRect()
-      const cx = br.left + Number(handle.getAttribute('cx'))
-      const cy = br.top + Number(handle.getAttribute('cy'))
+      const cx = br.left + (Number(handle.getAttribute('x')) + Number(handle.getAttribute('width')) / 2)
+      const cy = br.top + (Number(handle.getAttribute('y')) + Number(handle.getAttribute('height')) / 2)
       const p = toClient(drop.x, drop.y)
       const fire = (type, px, py, buttons) => surface.dispatchEvent(new PointerEvent(type, {
         bubbles: true, cancelable: true, clientX: px, clientY: py,
@@ -763,8 +800,8 @@ async function main() {
       if (!handle) return { ok: false, reason: 'no-handle' }
       const svg = document.querySelector('.canvas-surface svg')
       const br = svg.getBoundingClientRect()
-      const cx = br.left + Number(handle.getAttribute('cx'))
-      const cy = br.top + Number(handle.getAttribute('cy'))
+      const cx = br.left + (Number(handle.getAttribute('x')) + Number(handle.getAttribute('width')) / 2)
+      const cy = br.top + (Number(handle.getAttribute('y')) + Number(handle.getAttribute('height')) / 2)
       // 上边缘内侧 3px:在边缘吸附阈值内、离中点锚点足够远
       const near = toClient(edge.x, edge.y + 3)
       const fire = (type, px, py, buttons) => surface.dispatchEvent(new PointerEvent(type, {
@@ -818,8 +855,8 @@ async function main() {
       if (!handle) return { ok: false, reason: 'no-handle' }
       const svg = document.querySelector('.canvas-surface svg')
       const br = svg.getBoundingClientRect()
-      const cx = br.left + Number(handle.getAttribute('cx'))
-      const cy = br.top + Number(handle.getAttribute('cy'))
+      const cx = br.left + (Number(handle.getAttribute('x')) + Number(handle.getAttribute('width')) / 2)
+      const cy = br.top + (Number(handle.getAttribute('y')) + Number(handle.getAttribute('height')) / 2)
       // 锚点旁 3px:仍在吸附阈值内
       const near = toClient(anchor.x + 3, anchor.y + 2)
       const fire = (type, px, py, buttons) => surface.dispatchEvent(new PointerEvent(type, {
@@ -864,8 +901,8 @@ async function main() {
       if (!handle) return { ok: false, reason: 'no-handle' }
       const svg = document.querySelector('.canvas-surface svg')
       const br = svg.getBoundingClientRect()
-      const cx = br.left + Number(handle.getAttribute('cx'))
-      const cy = br.top + Number(handle.getAttribute('cy'))
+      const cx = br.left + (Number(handle.getAttribute('x')) + Number(handle.getAttribute('width')) / 2)
+      const cy = br.top + (Number(handle.getAttribute('y')) + Number(handle.getAttribute('height')) / 2)
       const p = toClient(drop.x, drop.y)
       const fire = (type, px, py, buttons) => surface.dispatchEvent(new PointerEvent(type, {
         bubbles: true, cancelable: true, clientX: px, clientY: py,
@@ -918,8 +955,8 @@ async function main() {
       if (!handle) return { ok: false, reason: 'no-handle' }
       const svg = document.querySelector('.canvas-surface svg')
       const br = svg.getBoundingClientRect()
-      const cx = br.left + Number(handle.getAttribute('cx'))
-      const cy = br.top + Number(handle.getAttribute('cy'))
+      const cx = br.left + (Number(handle.getAttribute('x')) + Number(handle.getAttribute('width')) / 2)
+      const cy = br.top + (Number(handle.getAttribute('y')) + Number(handle.getAttribute('height')) / 2)
       const p = toClient(drop.x, drop.y)
       const fire = (type, px, py, buttons) => surface.dispatchEvent(new PointerEvent(type, {
         bubbles: true, cancelable: true, clientX: px, clientY: py,
@@ -970,8 +1007,8 @@ async function main() {
       if (!handle) return false
       const svg = document.querySelector('.canvas-surface svg')
       const br = svg.getBoundingClientRect()
-      const cx = br.left + Number(handle.getAttribute('cx'))
-      const cy = br.top + Number(handle.getAttribute('cy'))
+      const cx = br.left + (Number(handle.getAttribute('x')) + Number(handle.getAttribute('width')) / 2)
+      const cy = br.top + (Number(handle.getAttribute('y')) + Number(handle.getAttribute('height')) / 2)
       const p = toClient(drop.x, drop.y)
       const fire = (type, px, py, buttons) => surface.dispatchEvent(new PointerEvent(type, {
         bubbles: true, cancelable: true, clientX: px, clientY: py,
@@ -985,57 +1022,95 @@ async function main() {
   )
   await wait(120)
 
-  // 拖动折点:自动布线的拐角第一次拖动后固定为手动折点,路径跟着改
-  const waypointDrag = await js(
+  // 折线直接拖动每一节线段(不显示折点手柄),并吸附对齐到其它线段的水平线
+  const segmentDrag = await js(
     wc,
     `(() => {
       const surface = document.querySelector('.canvas-surface')
       const svg = document.querySelector('.canvas-surface svg')
       const edge = document.querySelector('[data-idraw-edge].canvas-edge-selected')
-      const all = [...document.querySelectorAll('[data-edge-waypoint]')]
-      if (!svg || !edge || all.length === 0) return { ok: false, reason: 'no-handle' }
-      // 挑离标签框最远的折点:标签框的命中优先级高于折点
-      const box = document.querySelector('.canvas-edge-box')
-      let handle = all[0]
-      if (box) {
-        const bx = Number(box.getAttribute('x')) + Number(box.getAttribute('width')) / 2
-        const by = Number(box.getAttribute('y')) + Number(box.getAttribute('height')) / 2
-        let best = -1
-        for (const h of all) {
-          const cx = Number(h.getAttribute('x')) + Number(h.getAttribute('width')) / 2
-          const cy = Number(h.getAttribute('y')) + Number(h.getAttribute('height')) / 2
-          const d = Math.hypot(cx - bx, cy - by)
-          if (d > best) {
-            best = d
-            handle = h
-          }
+      if (!svg || !edge) return { ok: false, reason: 'no-edge' }
+      const parse = el => {
+        const nums = (el.getAttribute('d') || '').match(/-?\\d+(?:\\.\\d+)?/g)?.map(Number) ?? []
+        const pts = []
+        for (let i = 0; i + 1 < nums.length; i += 2) pts.push({ x: nums[i], y: nums[i + 1] })
+        return pts
+      }
+      const pts = parse(edge)
+      if (pts.length < 2) return { ok: false, reason: 'no-segment' }
+      // 找最长的一节水平线段作为拖动目标,起点取线段中点,避开标签框与端点手柄
+      let seg = null
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i]
+        const b = pts[i + 1]
+        if (Math.abs(a.y - b.y) > 0.5 || Math.abs(a.x - b.x) < 1) continue
+        const len = Math.abs(b.x - a.x)
+        if (!seg || len > seg.len) {
+          seg = { len, y: a.y, mid: { x: (a.x + b.x) / 2, y: a.y } }
         }
       }
+      if (!seg) return { ok: false, reason: 'no-horizontal' }
+      // 从其它连线取一条不同的水平线作为吸附目标
+      let targetY = null
+      for (const other of document.querySelectorAll('[data-idraw-edge]')) {
+        if (other === edge) continue
+        const op = parse(other)
+        for (let i = 0; i + 1 < op.length; i++) {
+          const a = op[i]
+          const b = op[i + 1]
+          if (Math.abs(a.y - b.y) < 0.5 && Math.abs(a.y - seg.y) > 0.5) {
+            targetY = a.y
+            break
+          }
+        }
+        if (targetY !== null) break
+      }
+      if (targetY === null) return { ok: false, reason: 'no-target' }
+      const world = document.querySelector('.canvas-world')
+      const wm = /translate\\(([-\\d.]+) ([-\\d.]+)\\) scale\\(([-\\d.]+)\\)/.exec(world.getAttribute('transform'))
+      if (!wm) return { ok: false, reason: 'no-world' }
+      const tx = +wm[1], ty = +wm[2], scale = +wm[3]
+      const sr = surface.getBoundingClientRect()
+      const toClient = (x, y) => ({ x: sr.left + tx + x * scale, y: sr.top + ty + y * scale })
+      const start = toClient(seg.mid.x, seg.mid.y)
+      // 拖到目标线上方 3 个屏幕像素内,应被吸附到目标线
+      const end = toClient(seg.mid.x, targetY + 3 / scale)
       const dBefore = edge.getAttribute('d')
-      const br = svg.getBoundingClientRect()
-      const hx = br.left + Number(handle.getAttribute('x')) + Number(handle.getAttribute('width')) / 2
-      const hy = br.top + Number(handle.getAttribute('y')) + Number(handle.getAttribute('height')) / 2
       const fire = (type, px, py, buttons) => surface.dispatchEvent(new PointerEvent(type, {
         bubbles: true, cancelable: true, clientX: px, clientY: py,
         button: 0, buttons, pointerId: 1, isPrimary: true
       }))
-      fire('pointerdown', hx, hy, 1)
-      fire('pointermove', hx + 40, hy + 30, 1)
-      fire('pointerup', hx + 40, hy + 30, 0)
+      fire('pointerdown', start.x, start.y, 1)
+      fire('pointermove', end.x, end.y, 1)
+      const guided = document.querySelectorAll('.canvas-guide').length > 0
+      fire('pointerup', end.x, end.y, 0)
       const edge2 = document.querySelector('[data-idraw-edge].canvas-edge-selected')
       if (!edge2) return { ok: false, reason: 'deselected' }
+      const pts2 = parse(edge2)
       return {
         ok: true,
         changed: dBefore !== edge2.getAttribute('d'),
-        handles: document.querySelectorAll('[data-edge-waypoint]').length
+        guided,
+        onTarget: pts2.some(p => Math.abs(p.y - targetY) < 0.01),
+        handles: document.querySelectorAll('[data-edge-waypoint]').length,
+        ends: document.querySelectorAll('[data-edge-end]').length,
+        targetY
       }
     })()`
   )
   check(
-    '拖动折点改变连线路径',
-    waypointDrag.ok && waypointDrag.changed && waypointDrag.handles >= 1,
-    waypointDrag
+    '拖动线段直接改变折线路径且不显示折点手柄',
+    segmentDrag.ok && segmentDrag.changed && segmentDrag.handles === 0 && segmentDrag.ends === 2,
+    segmentDrag
   )
+  check(
+    '线段拖动吸附到其它线段并显示对齐参考线',
+    segmentDrag.ok && segmentDrag.guided && segmentDrag.onTarget,
+    segmentDrag
+  )
+  // 撤销这次线段拖动,恢复自动路由,避免后续曲线控制点恰好落在节点中心
+  wc.send('app:menu-command', 'edit:undo')
+  await wait(150)
 
   // 曲线路由:折点作为贝塞尔控制点,拖动手柄应改变弧度
   const curveSwitch = await js(
@@ -1536,7 +1611,7 @@ async function main() {
   await waitFor(wc, "!!document.querySelector('.shape-panel')")
   const dragged = await js(
     wc,
-    `(() => {
+    `(async () => {
       const item = [...document.querySelectorAll('.shape-item')].find(b => b.textContent.trim() === '星形')
       const surface = document.querySelector('.canvas-surface')
       const ir = item.getBoundingClientRect()
@@ -1549,6 +1624,7 @@ async function main() {
       const tx = sr.left + sr.width * 0.7
       const ty = sr.top + sr.height * 0.7
       fire('pointermove', tx, ty, 1)
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))
       const preview = !!document.querySelector('.canvas-create-preview-shape polygon')
       fire('pointerup', tx, ty, 0)
       return { preview, star: !!document.querySelector('[data-idraw-node][data-idraw-shape="star"]') }

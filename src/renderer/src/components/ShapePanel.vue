@@ -5,10 +5,11 @@
  * 工具栏上的插入图标负责开合;面板里按「文本 / 基本形状 / 其它」分组展示所有
  * 可用形状。点击某个形状后设置 pendingShape 并收起面板,接下来在画布上拖画。
  */
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { X } from 'lucide-vue-next'
-import type { ShapeKind } from '../../../engine/model'
+import { DEFAULT_SIZE, NODE_DEFAULTS, type CanvasNode, type ShapeKind } from '../../../engine/model'
 import type { CanvasRuntime } from '../../../engine/runtime'
+import { shapeParts } from '../../../engine/shapes'
 import { SHAPE_GROUPS } from '../../../editor/shapeCatalog'
 import ShapePreview from '../../../editor/ShapePreview.vue'
 
@@ -16,8 +17,76 @@ const props = defineProps<{ runtime: CanvasRuntime }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
 
 const panelEl = ref<HTMLElement | null>(null)
-/** 正在从面板把形状拖进画布(拖动中隐藏遮罩,让画布上的实时预览可见) */
+/** 正在从面板把形状拖进画布 */
 const dragging = ref(false)
+/** 拖动中的指针位置与形状:用顶层浮层画预览,不会被插入面板挡住 */
+const dragPos = ref<{ x: number; y: number } | null>(null)
+const dragKind = ref<ShapeKind | null>(null)
+
+function insideCanvas(clientX: number, clientY: number): boolean {
+  const surface = panelEl.value
+    ?.closest('.canvas-pane')
+    ?.querySelector('.canvas-surface')
+    ?.getBoundingClientRect()
+  if (!surface) return false
+  return (
+    clientX >= surface.left &&
+    clientX <= surface.right &&
+    clientY >= surface.top &&
+    clientY <= surface.bottom
+  )
+}
+
+function escapeAttr(value: string | number): string {
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+}
+
+const ghost = computed(() => {
+  const kind = dragKind.value
+  const pos = dragPos.value
+  if (!kind || !pos) return null
+  const size = DEFAULT_SIZE[kind]
+  const scale = props.runtime.ui.scale
+  const w = size.w * scale
+  const h = size.h * scale
+  const node: CanvasNode = {
+    id: '__insert_preview__',
+    shape: kind,
+    x: 0,
+    y: 0,
+    w: size.w,
+    h: size.h,
+    text: '',
+    style: { ...NODE_DEFAULTS, fill: 'none', stroke: 'currentColor' }
+  }
+  const parts = shapeParts(node)
+  const inner =
+    parts.length > 0
+      ? parts
+          .map(part => {
+            const attrs = Object.entries(part.attrs)
+              .map(([key, value]) => `${key}="${escapeAttr(value)}"`)
+              .join(' ')
+            return `<${part.tag} ${attrs} />`
+          })
+          .join('')
+      : `<rect x="0" y="0" width="${size.w}" height="${size.h}" rx="6" />`
+  return {
+    left: pos.x - w / 2,
+    top: pos.y - h / 2,
+    width: w,
+    height: h,
+    svg: `<svg class="canvas-create-preview-shape" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size.w} ${size.h}">${inner}</svg>`
+  }
+})
+
+function clearGhost(): void {
+  dragPos.value = null
+  dragKind.value = null
+}
 let drag: {
   kind: ShapeKind
   pointerId: number
@@ -73,9 +142,15 @@ function onPointerMove(event: PointerEvent): void {
     if (Math.hypot(event.clientX - state.startX, event.clientY - state.startY) < 4) return
     state.active = true
     dragging.value = true
+    dragKind.value = state.kind
+    props.runtime.clearInsertPreview()
   }
-  if (overPanel(event)) props.runtime.clearInsertPreview()
-  else props.runtime.showInsertPreview(state.kind, event.clientX, event.clientY)
+  // 预览浮层画在面板之上;离开画布区域(含回到面板上)时隐藏
+  if (!overPanel(event) && insideCanvas(event.clientX, event.clientY)) {
+    dragPos.value = { x: event.clientX, y: event.clientY }
+  } else {
+    dragPos.value = null
+  }
 }
 
 function finishDrag(event: PointerEvent, cancelled: boolean): void {
@@ -83,6 +158,7 @@ function finishDrag(event: PointerEvent, cancelled: boolean): void {
   if (!state || event.pointerId !== state.pointerId) return
   drag = null
   dragging.value = false
+  clearGhost()
   try {
     ;(event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId)
   } catch {
@@ -107,6 +183,7 @@ function cancelDrag(): void {
   if (!drag) return
   drag = null
   dragging.value = false
+  clearGhost()
   props.runtime.clearInsertPreview()
 }
 
@@ -166,5 +243,18 @@ onBeforeUnmount(() => {
         </section>
       </div>
     </aside>
+
+    <div
+      v-if="ghost"
+      class="shape-drag-ghost"
+      :style="{
+        left: `${ghost.left}px`,
+        top: `${ghost.top}px`,
+        width: `${ghost.width}px`,
+        height: `${ghost.height}px`
+      }"
+      aria-hidden="true"
+      v-html="ghost.svg"
+    />
   </div>
 </template>
